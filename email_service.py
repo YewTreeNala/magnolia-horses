@@ -7,18 +7,6 @@ BREVO_API_KEY = os.getenv('BREVO_API_KEY')
 FROM_EMAIL       = os.getenv('FROM_EMAIL', 'alerts@magnoliahorses.com')
 SITE_URL         = os.getenv('SITE_URL', 'https://magnoliahorses.com')
 
-UK_COURSES = {
-    'ascot', 'ayr', 'bath', 'beverley', 'brighton', 'carlisle', 'catterick',
-    'chelmsford', 'cheltenham', 'chepstow', 'chester', 'doncaster', 'epsom',
-    'exeter', 'ffos las', 'goodwood', 'hamilton', 'haydock', 'hereford',
-    'huntingdon', 'kempton', 'leicester', 'lingfield', 'ludlow', 'market rasen',
-    'musselburgh', 'newbury', 'newcastle', 'newmarket', 'nottingham', 'perth',
-    'plumpton', 'pontefract', 'redcar', 'ripon', 'salisbury', 'sandown',
-    'sedgefield', 'southwell', 'stratford', 'taunton', 'thirsk', 'uttoxeter',
-    'warwick', 'wetherby', 'windsor', 'wolverhampton', 'worcester', 'wincanton',
-    'yarmouth', 'york'
-}
-
 
 
 
@@ -83,6 +71,43 @@ def _badge(reason):
     )
 
 
+def _race_key(meeting_name, time_str):
+    """Build the race key used by the site's ?race= deep-link."""
+    import re
+    clean = re.sub(r'\s*\([^)]+\)\s*$', '', (meeting_name or '').strip()).lower()
+    clean = clean.replace(' ', '')
+    return clean + '_' + (time_str or '')
+
+
+def _horse_link(site_url, meeting_name, time_str, horse_name):
+    """URL that opens the site and highlights this horse in the race popup."""
+    import urllib.parse
+    rk = _race_key(meeting_name, time_str)
+    return (site_url + '/?race=' + urllib.parse.quote(rk) +
+            '&horse=' + urllib.parse.quote(horse_name or ''))
+
+
+def _bet365_link():
+    """Bet365 UK horse racing page (no public deep-link to individual runner)."""
+    return 'https://www.bet365.com/en/sports/horse-racing/'
+
+
+def _odds_cell(r):
+    """Return HTML for the Betfair / odds cell."""
+    bf_price = r.get('betfair_price')
+    if bf_price:
+        # Format decimal to fractional-ish display, e.g. 4.5 -> "7/2", else show as-is
+        label = str(bf_price)
+        return (
+            '<a href="' + _bet365_link() + '" target="_blank" rel="noopener" '
+            'style="display:inline-block;background:#004733;color:#fff;'
+            'font-size:11px;font-weight:700;padding:2px 8px;border-radius:4px;'
+            'text-decoration:none;white-space:nowrap">'
+            + label + '</a>'
+        )
+    return '<span style="color:#b0a090;font-size:12px">-</span>'
+
+
 def build_combined_email(user_name, runners):
     today_str = datetime.now().strftime('%A %d %B %Y')
     n         = len(runners)
@@ -103,25 +128,39 @@ def build_combined_email(user_name, runners):
     )
     meeting_blocks = ''
     for meeting_name in meetings_order:
+        horse_list = meetings_map[meeting_name]
         rows = ''
-        for r in meetings_map[meeting_name]:
+        for idx, r in enumerate(horse_list):
+            # Suppress the bottom border when the NEXT horse is in the same race,
+            # so horses from the same race appear visually grouped (no dividing line).
+            next_r = horse_list[idx + 1] if idx + 1 < len(horse_list) else None
+            same_race_next = next_r and next_r.get('time') == r.get('time')
+            row_border = '' if same_race_next else 'border-bottom:1px solid #f0e8e4;'
+
+            horse_url  = _horse_link(SITE_URL, meeting_name, r.get('time', ''), r.get('horse_name', ''))
+            horse_cell = (
+                '<a href="' + horse_url + '" target="_blank" rel="noopener" '
+                'style="font-weight:600;color:#2a1f14;text-decoration:none">'
+                + (r['horse_name'] or '') + '</a>'
+            )
+            form_str = (r.get('form') or '').strip() or '-'
             rows += (
-                '<tr style="border-bottom:1px solid #f0e8e4;">'
+                '<tr style="' + row_border + '">'
                 '<td style="padding:7px 10px;color:#8b3a3a;font-weight:600;white-space:nowrap;width:56px">'
                 + (r['time'] or '') +
                 '</td>'
-                '<td style="padding:7px 10px;font-weight:600;color:#2a1f14">'
-                + (r['horse_name'] or '') +
-                '</td>'
+                '<td style="padding:7px 10px">' + horse_cell + '</td>'
                 '<td style="padding:7px 10px;color:#6b5a48;font-size:12px">'
                 + (r['jockey'] or '-') +
                 '</td>'
                 '<td style="padding:7px 10px;color:#6b5a48;font-size:12px">'
                 + (r['trainer'] or '-') +
                 '</td>'
-                '<td style="padding:7px 10px;color:#6b5a48;font-size:12px">'
-                + (r['colour'] or '-') +
+                '<td style="padding:7px 10px;color:#6b5a48;font-size:12px;'
+                'letter-spacing:0.03em;font-family:monospace">'
+                + form_str +
                 '</td>'
+                '<td style="padding:7px 10px">' + _odds_cell(r) + '</td>'
                 '<td style="padding:7px 10px">' + _badge(r['reason']) + '</td>'
                 '</tr>'
             )
@@ -138,7 +177,8 @@ def build_combined_email(user_name, runners):
             '<th style="' + th_style + '">Horse</th>'
             '<th style="' + th_style + '">Jockey</th>'
             '<th style="' + th_style + '">Trainer</th>'
-            '<th style="' + th_style + '">Colour</th>'
+            '<th style="' + th_style + '">Form</th>'
+            '<th style="' + th_style + '">Betfair</th>'
             '<th style="' + th_style + '">Reason</th>'
             '</tr></thead>'
             '<tbody>' + rows + '</tbody>'
@@ -276,12 +316,54 @@ def _build_combined_for_user(user, all_runners):
             'jockey':     e['runner'].jockey,
             'trainer':    e['runner'].trainer,
             'colour':     e['runner'].colour,
+            'form':       (e['runner'].form or '').strip(),
             'reason':     ' & '.join(e['reasons']),
+            'betfair_price': None,  # filled in by send_morning_alerts* after Betfair lookup
         }
         for e in runner_reasons.values()
     ], key=lambda x: (x['meeting'], x['time']))
 
     return combined
+
+
+def _attach_betfair_prices(combined):
+    """
+    Fetch Betfair prices for each unique race in `combined` and attach
+    best back prices to the runner dicts in-place.
+    Uses get_race_prices (one call per race, covering the full field).
+    Silently skips on any error — Betfair availability is optional.
+    """
+    from betfair_lookup import get_race_prices
+    from datetime import date
+
+    today = date.today()
+    # Collect unique (meeting, time) pairs
+    seen = set()
+    for r in combined:
+        seen.add((r['meeting'], r['time']))
+
+    # Fetch prices per race; build a lookup {(meeting, time) -> {horse_lower -> price}}
+    # Proxy returns {"runners": [{"runner_name": "...", "best_back_price": 4.5}, ...]}
+    price_map = {}
+    for (meeting, time_str) in seen:
+        try:
+            data = get_race_prices(meeting, time_str, today)
+            if data and isinstance(data, dict):
+                runners_list = data.get('runners') or []
+                price_map[(meeting, time_str)] = {
+                    (rn.get('runner_name') or '').lower(): rn.get('best_back_price')
+                    for rn in runners_list
+                    if rn.get('runner_name') and rn.get('best_back_price')
+                }
+        except Exception as e:
+            print(f'[Email] Betfair prices failed for {meeting} {time_str}: {e}')
+
+    # Attach to runner dicts
+    for r in combined:
+        key = (r['meeting'], r['time'])
+        if key in price_map:
+            horse_lower = (r['horse_name'] or '').lower()
+            r['betfair_price'] = price_map[key].get(horse_lower)
 
 
 def send_morning_alerts(app):
@@ -298,6 +380,7 @@ def send_morning_alerts(app):
             combined = _build_combined_for_user(user, all_runners)
             if not combined:
                 continue
+            _attach_betfair_prices(combined)
             n       = len(combined)
             subject = ('Magnolia Horses: ' + str(n) + ' runner' +
                        ('s' if n != 1 else '') + ' to follow today')
@@ -331,6 +414,7 @@ def send_morning_alerts_for_user(user_id, app):
                 'message': 'No runners matched your favourites or saved searches today'
             }
 
+        _attach_betfair_prices(combined)
         n       = len(combined)
         subject = ('[Test] Magnolia Horses: ' + str(n) + ' runner' +
                    ('s' if n != 1 else '') + ' to follow today')
