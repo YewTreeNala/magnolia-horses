@@ -87,28 +87,50 @@ def _horse_link(site_url, meeting_name, time_str, horse_name):
             '&horse=' + urllib.parse.quote(horse_name or ''))
 
 
-def _bet365_link():
-    """Bet365 UK horse racing page (no public deep-link to individual runner)."""
-    return 'https://www.bet365.com/en/sports/horse-racing/'
+def _oddschecker_link(meeting_name, time_str, race_date=None):
+    """
+    Oddschecker URL for the WIN market of a specific UK/Irish race.
+    Format: /horse-racing/{YYYY-MM-DD}-{course}/{HH:MM}/winner
+    e.g.  /horse-racing/2026-11-20-ascot/14:30/winner
+
+    Opens on mobile — tap any bookmaker row (e.g. Bet365) to open their app
+    on that specific horse. Far more useful than a generic bookmaker landing page.
+    """
+    import re
+    import urllib.parse
+    from datetime import date as _date
+    # Strip suffixes like (AW), (IRE), then lowercase and hyphenate spaces
+    clean = re.sub(r'\s*\([^)]+\)\s*$', '', (meeting_name or '').strip()).lower()
+    clean = re.sub(r'\s+', '-', clean)
+    date_prefix = (race_date or _date.today()).strftime('%Y-%m-%d') + '-'
+    return ('https://www.oddschecker.com/horse-racing/' +
+            urllib.parse.quote(date_prefix + clean) + '/' +
+            (time_str or '') + '/winner')
 
 
-def _odds_cell(r):
-    """Return HTML for the Betfair / odds cell."""
+def _odds_cell(r, meeting_name, race_date=None):
+    """Return HTML for the Betfair price cell, linking to Oddschecker for this race."""
     bf_price = r.get('betfair_price')
+    oc_url   = _oddschecker_link(meeting_name, r.get('time', ''), race_date)
     if bf_price:
-        # Format decimal to fractional-ish display, e.g. 4.5 -> "7/2", else show as-is
         label = str(bf_price)
         return (
-            '<a href="' + _bet365_link() + '" target="_blank" rel="noopener" '
+            '<a href="' + oc_url + '" target="_blank" rel="noopener" '
             'style="display:inline-block;background:#004733;color:#fff;'
             'font-size:11px;font-weight:700;padding:2px 8px;border-radius:4px;'
             'text-decoration:none;white-space:nowrap">'
             + label + '</a>'
         )
-    return '<span style="color:#b0a090;font-size:12px">-</span>'
+    # No Betfair price — still link to Oddschecker so the user can check odds
+    return (
+        '<a href="' + oc_url + '" target="_blank" rel="noopener" '
+        'style="color:#9c8a78;font-size:12px;text-decoration:none">odds &#8599;</a>'
+    )
 
 
 def build_combined_email(user_name, runners):
+    from datetime import date as _date
+    _today    = _date.today()
     today_str = datetime.now().strftime('%A %d %B %Y')
     n         = len(runners)
     n_label   = str(n) + ' runner' + ('s' if n != 1 else '')
@@ -160,7 +182,7 @@ def build_combined_email(user_name, runners):
                 'letter-spacing:0.03em;font-family:monospace">'
                 + form_str +
                 '</td>'
-                '<td style="padding:7px 10px">' + _odds_cell(r) + '</td>'
+                '<td style="padding:7px 10px">' + _odds_cell(r, meeting_name, _today) + '</td>'
                 '<td style="padding:7px 10px">' + _badge(r['reason']) + '</td>'
                 '</tr>'
             )
