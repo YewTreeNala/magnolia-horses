@@ -607,6 +607,24 @@ function syncUKToggle() {
 }
 
 // ── Saved search matching ─────────────────────────────────────────────────────
+
+// Return ' · Mon-YY' for the most recent ToF tip date for a horse, or ''
+function _tofDateSuffix(horseName) {
+  var key = (horseName || '').toLowerCase().trim();
+  var td = tippedHorses[key];
+  if (!td || !td.tips || !td.tips.length) return '';
+  // tips are ordered desc by race_date — first entry is most recent
+  var d = td.tips[0].race_date || '';
+  if (!d) return '';
+  try {
+    var parts = d.split('-');
+    var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    var mon = months[parseInt(parts[1], 10) - 1] || '';
+    var yr  = parts[0] ? parts[0].slice(2) : '';
+    return ' · ' + mon + '-' + yr;   // e.g. · Nov-25
+  } catch(e) { return ''; }
+}
+
 function getMatchingSearches(r, meetingName) {
   var matches = [];
   for (var i = 0; i < savedSearches.length; i++) {
@@ -620,7 +638,9 @@ function getMatchingSearches(r, meetingName) {
     if (f.owner    && (r.owner   || '').toLowerCase() !== f.owner.toLowerCase())   continue;
     if (f.horse && f.horse.trim() && r.name.toLowerCase().indexOf(f.horse.trim().toLowerCase()) === -1) continue;
     if (f.tipster === 'tof' && !tippedHorses[(r.name||'').toLowerCase().trim()]) continue;
-    matches.push(savedSearches[i].name);
+    var label = savedSearches[i].name;
+    if (f.tipster === 'tof') label += _tofDateSuffix(r.name);
+    matches.push(label);
   }
   return matches;
 }
@@ -991,7 +1011,12 @@ function buildRaceBlock(race, meetingLabel, meetingNameOverride) {
         for (var m = 0; m < _reasons.length; m++) {
           // If gold badge already shown for today's tip, skip duplicating a TOF-named saved search badge
           if (_isTippedToday && (_reasons[m].toLowerCase().indexOf('tof') !== -1 || _reasons[m].toLowerCase().indexOf('tipster') !== -1)) continue;
-          matchBadges += '<span class="search-match-badge">&#128269; ' + escHtml(_reasons[m]) + '</span>';
+          var _rLabel = _reasons[m];
+          // Append tip date for ToF/tipster search matches
+          if (_rLabel.toLowerCase().indexOf('tof') !== -1 || _rLabel.toLowerCase().indexOf('tipster') !== -1) {
+            _rLabel += _tofDateSuffix(rName);
+          }
+          matchBadges += '<span class="search-match-badge">&#128269; ' + escHtml(_rLabel) + '</span>';
         }
       } else if (savedSearches.length) {
         // fall back to client-side matching for regular searches

@@ -296,6 +296,23 @@ def _matches_filters(r, f):
     return True
 
 
+def _tof_tip_date_suffix(horse_name):
+    """Return ' · Mon-YY' for the most recent ToF tip for this horse, or '' if not found."""
+    try:
+        from models import Tip
+        tip = (Tip.query
+               .filter(Tip.horse_name.ilike(horse_name.strip()))
+               .order_by(Tip.tip_date.desc())
+               .first())
+        if tip and tip.tip_date:
+            from datetime import datetime as _dt
+            d = _dt.strptime(tip.tip_date[:10], '%Y-%m-%d')
+            return ' · ' + d.strftime('%b-%y')   # e.g. · Nov-25
+    except Exception:
+        pass
+    return ''
+
+
 def _build_combined_for_user(user, all_runners):
     import json
     runner_reasons = {}
@@ -322,10 +339,15 @@ def _build_combined_for_user(user, all_runners):
             f = json.loads(saved.filters)
         except Exception:
             continue
+        is_tof_search = f.get('tipster') == 'tof'
         for r in all_runners:
             if _matches_filters(r, f):
                 runner_reasons.setdefault(r.id, {'runner': r, 'reasons': []})
-                runner_reasons[r.id]['reasons'].append('Search: ' + saved.name)
+                label = 'Search: ' + saved.name
+                if is_tof_search:
+                    # Append the tip month-year to the label e.g. "Search: ToF · Nov-25"
+                    label += _tof_tip_date_suffix(r.horse_name)
+                runner_reasons[r.id]['reasons'].append(label)
 
     if not runner_reasons:
         return []
