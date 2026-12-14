@@ -70,6 +70,26 @@
     .results-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; font-size: 13px; color: var(--text2); }
     .empty-state { text-align: center; padding: 3rem 1rem; color: var(--text2); font-size: 14px; background: var(--surface); border-radius: var(--radius-lg); border: 0.5px solid var(--border); }
     .empty-state .empty-icon { font-size: 32px; margin-bottom: 0.5rem; opacity: 0.5; }
+    .empty-icon.running-horse { display: inline-block; animation: horse-gallop 0.9s ease-in-out infinite; }
+    @keyframes horse-gallop {
+      0%, 100% { transform: translateX(0) translateY(0); }
+      25%      { transform: translateX(3px) translateY(-4px); }
+      50%      { transform: translateX(6px) translateY(0); }
+      75%      { transform: translateX(3px) translateY(-2px); }
+    }
+    /* Loading state: horse gallops across the full width when there's room, else a small in-place gallop */
+    .loading-state .horse-track { position: relative; height: 40px; margin: 0 auto 0.5rem; overflow: hidden; }
+    .loading-state .horse-mover { position: absolute; top: 0; left: 0; font-size: 30px; line-height: 1; animation: horse-run-across 2.6s ease-in-out infinite alternate; }
+    .loading-state .horse-sprite { display: inline-block; animation: horse-gallop 0.3s ease-in-out infinite; }
+    .loading-state .horse-compact { display: none; }
+    @keyframes horse-run-across {
+      0%   { left: 0; }
+      100% { left: calc(100% - 34px); }
+    }
+    @media (max-width: 700px) {
+      .loading-state .horse-track { display: none; }
+      .loading-state .horse-compact { display: inline-block; }
+    }
 
     .meeting-block { margin-bottom: 1.5rem; }
     .meeting-header { background: var(--surface); border: 0.5px solid rgba(139,58,58,0.2); border-left: 4px solid var(--brand); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 0.5rem; display: flex; align-items: center; justify-content: space-between; gap: 12px; position: sticky; top: 0; z-index: 50; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
@@ -349,8 +369,9 @@
   </div>
 
   <div id="results-area">
-    <div class="empty-state">
-      <div class="empty-icon">&#127944;</div>
+    <div class="empty-state loading-state">
+      <div class="horse-track"><span class="horse-mover"><span class="horse-sprite">&#128014;</span></span></div>
+      <div class="empty-icon running-horse horse-compact">&#128014;</div>
       <div>Loading today's runners...</div>
     </div>
   </div>
@@ -532,6 +553,17 @@ function isUKCourse(name) { var clean=(name||'').toLowerCase().trim().replace(/\
 
 function escHtml(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// Shared loading indicator: a galloping horse that runs across the width of
+// results-area when there's room (desktop), falling back to a small in-place
+// gallop on narrow screens (see .loading-state CSS / 700px breakpoint).
+function horseLoadingHtml(message) {
+  return '<div class="empty-state loading-state">'
+    + '<div class="horse-track"><span class="horse-mover"><span class="horse-sprite">&#128014;</span></span></div>'
+    + '<div class="empty-icon running-horse horse-compact">&#128014;</div>'
+    + '<div>' + message + '</div>'
+    + '</div>';
 }
 
 function silkSvg(colour, num) {
@@ -1295,7 +1327,7 @@ function clearFilters() {
 function autoSyncIfNeeded() {
   return fetch('/api/check-today').then(function(r) { return r.json(); }).then(function(data) {
     if (data.count === 0) {
-      document.getElementById('results-area').innerHTML = '<div class="empty-state"><div class="empty-icon">&#8635;</div><div>Syncing today\'s runners...</div></div>';
+      document.getElementById('results-area').innerHTML = horseLoadingHtml('Syncing today\'s runners...');
       return fetch('/api/sync', { method: 'POST' }).catch(function() {});
     }
   }).catch(function() {});
@@ -1471,7 +1503,7 @@ function checkEditSearchParam() {
       // Auto-run all saved searches on load
       document.getElementById('spinner').classList.add('active');
       var area = document.getElementById('results-area');
-      if(area) area.innerHTML = '<div class="empty-state"><div class="empty-icon">&#128269;</div><div>Running saved searches…</div></div>';
+      if(area) area.innerHTML = horseLoadingHtml('Running saved searches…');
       fetch('/api/run-all-searches').then(function(r) { return r.json(); })
         .then(function(data) {
           document.getElementById('spinner').classList.remove('active');
@@ -1506,7 +1538,7 @@ function showStartPrompt() {
     + '</div>';
   var b = document.getElementById('btn-load-today');
   if (b) b.addEventListener('click', function() {
-    area.innerHTML = '<div class="empty-state"><div class="empty-icon">&#8635;</div><div>Loading today\'s runners&hellip;</div></div>';
+    area.innerHTML = horseLoadingHtml('Loading today\'s runners&hellip;');
     autoSyncIfNeeded().then(function() { autoRun(); });
   });
 }
@@ -2420,7 +2452,7 @@ function runHistorySearch(){
     if(colour)p.set('colour',colour);if(course)p.set('course',course);
     if(ukOnly)p.set('uk_only','true');
     // tipster-only: no extra params needed, client-side filter applied after
-    document.getElementById('results-area').innerHTML='<div class="empty-state"><div class="empty-icon">&#128269;</div><div>Searching history...</div></div>';
+    document.getElementById('results-area').innerHTML=horseLoadingHtml('Searching history...');
     fetch('/api/previous-runners?'+p.toString()).then(function(r){return r.json();}).then(function(data){
       if(tipsterFilter==='tof'){
         data=data.filter(function(h){return !!tippedHorses[h.horse_name.toLowerCase().trim()];});
