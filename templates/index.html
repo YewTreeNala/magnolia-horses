@@ -356,6 +356,7 @@
 
     <div class="btn-row">
       <button type="button" id="history-btn" onclick="toggleHistoryView()" style="padding:7px 14px;font-size:13px;font-family:inherit;border-radius:var(--radius);cursor:pointer;white-space:nowrap;transition:background 0.15s,color 0.15s;background:var(--surface2);color:var(--text2);border:0.5px solid var(--border2);font-weight:500">Today</button>
+      <button type="button" id="day-toggle-btn" onclick="toggleDay()" style="padding:7px 14px;font-size:13px;font-family:inherit;border-radius:var(--radius);cursor:pointer;white-space:nowrap;transition:background 0.15s,color 0.15s;background:var(--surface2);color:var(--text2);border:0.5px solid var(--border2);font-weight:500">View Tomorrow &#8594;</button>
       <button class="btn-primary" id="btn-search">Search Today</button>
       <button class="btn-secondary" id="btn-clear">Clear</button>
       <span class="spinner" id="spinner"></span>
@@ -504,20 +505,65 @@ function setView(v){
   var hb=document.getElementById('history-btn');
   var sb=document.getElementById('btn-search');
   var sortEl=document.getElementById('f-sort');
+  var dtb=document.getElementById('day-toggle-btn');
   if(sortEl){sortEl.disabled=(v==='history');sortEl.style.opacity=(v==='history'?'0.4':'1');}
   if(v==='history'){
     if(hb){hb.style.background='var(--brand)';hb.style.color='#fff';hb.style.border='0.5px solid var(--brand)';hb.textContent='History';}
     if(sortEl){sortEl.disabled=true;sortEl.style.opacity='0.4';}
     if(sb) sb.textContent='Search History';
+    if(dtb) dtb.style.display='none';
   } else {
     if(hb){hb.style.background='var(--surface2)';hb.style.color='var(--text2)';hb.style.border='0.5px solid var(--border2)';hb.textContent='Today';}
     if(sortEl){sortEl.disabled=false;sortEl.style.opacity='1';}
-    if(sb) sb.textContent='Search Today';
+    if(dtb) dtb.style.display='';
+    updateDayButton();
   }
 }
 function toggleHistoryView(){
   setView(currentView==='history'?'today':'history');
   autoRun();
+}
+var currentDay = 'today'; // 'today' | 'tomorrow' — only meaningful outside history view
+
+function updateDayButton(){
+  var dtb = document.getElementById('day-toggle-btn');
+  var sb  = document.getElementById('btn-search');
+  if(currentView==='history') return; // history has its own label, set in setView
+  if(currentDay==='tomorrow'){
+    if(dtb){dtb.textContent='\u2190 Back to Today';dtb.style.background='var(--brand)';dtb.style.color='#fff';dtb.style.border='0.5px solid var(--brand)';}
+    if(sb) sb.textContent='Search Tomorrow';
+  } else {
+    if(dtb){dtb.textContent='View Tomorrow \u2192';dtb.style.background='var(--surface2)';dtb.style.color='var(--text2)';dtb.style.border='0.5px solid var(--border2)';}
+    if(sb) sb.textContent='Search Today';
+  }
+}
+
+// Switches between today's and tomorrow's card. Mirrors the startup()
+// logic below (saved searches auto-run if any exist, else a plain
+// runSearch()) so toggling day gets the same favourites/saved-search/ToF
+// matching as the initial page load, just for whichever day is now
+// selected.
+function loadForDay(day){
+  currentDay = day;
+  updateDayButton();
+  var area = document.getElementById('results-area');
+  document.getElementById('spinner').classList.add('active');
+  autoSyncIfNeeded(day).then(function(){
+    return loadOptions(day);
+  }).then(function(){
+    if (savedSearches.length > 0) {
+      if(area) area.innerHTML = horseLoadingHtml(day==='tomorrow' ? 'Running saved searches for tomorrow\u2026' : 'Running saved searches\u2026');
+      return fetch('/api/run-all-searches?day=' + day).then(function(r){ return r.json(); })
+        .then(function(data){ cacheRunners(data); renderResults(data); populateMeetingDropdown(data); });
+    }
+    return runSearch();
+  }).catch(function(err){ showSearchError(err); })
+    .finally(function(){ document.getElementById('spinner').classList.remove('active'); });
+}
+
+function toggleDay(){
+  if(currentView==='history') return; // day toggle only applies to the live card view
+  loadForDay(currentDay==='today' ? 'tomorrow' : 'today');
 }
 var STORAGE_KEY     = 'magnolia_filters_v4';
 var taggedMap       = {};
@@ -994,8 +1040,9 @@ function initDropdown(field) {
   });
 }
 
-function loadOptions() {
-  return fetch('/api/options').then(function(r) { return r.json(); }).then(function(data) {
+function loadOptions(day) {
+  day = day || 'today';
+  return fetch('/api/options?day=' + day).then(function(r) { return r.json(); }).then(function(data) {
     dropdownData.jockey  = data.jockeys  || [];
     dropdownData.trainer = data.trainers || [];
     dropdownData.owner   = data.owners   || [];
@@ -1249,7 +1296,11 @@ function runSearch() {
   var mode   = document.getElementById('f-search-mode').value;
   var ukOnly = document.getElementById('f-uk-only').checked;
 
-  if (horse && mode === 'ai') {
+  // AI theme search only has today's horse names loaded server-side, so
+  // on the Tomorrow view it falls through to the plain text search below
+  // instead (same horse text, substring-matched) rather than silently
+  // matching against the wrong day's names.
+  if (horse && mode === 'ai' && currentDay === 'today') {
     document.getElementById('spinner').classList.add('active');
     fetch('/api/ai-horse-search', {
       method: 'POST',
@@ -1276,6 +1327,7 @@ function runSearch() {
       params.append('sort',     f.sort || 'meeting');
       params.append('uk_only',  ukOnly ? 'true' : 'false');
       params.append('ai_names', data.names.join('|'));
+      params.append('day',      currentDay);
       return fetch('/api/search?' + params.toString())
         .then(function(r) { return r.json(); })
         .then(function(results) { cacheRunners(results); renderResults(results); populateMeetingDropdown(results); });
@@ -1298,6 +1350,7 @@ function runSearch() {
   if (f.colour)  params.append('colour',  f.colour);
   params.append('sort',    f.sort    || 'meeting');
   params.append('uk_only', f.uk_only ? 'true' : 'false');
+  params.append('day',     currentDay);
   fetch('/api/search?' + params.toString())
     .then(function(r) { return r.json(); })
     .then(function(data) { cacheRunners(data); renderResults(data); populateMeetingDropdown(data); })
@@ -1324,11 +1377,13 @@ function clearFilters() {
   try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
 }
 
-function autoSyncIfNeeded() {
-  return fetch('/api/check-today').then(function(r) { return r.json(); }).then(function(data) {
+function autoSyncIfNeeded(day) {
+  day = day || 'today';
+  return fetch('/api/check-today?day=' + day).then(function(r) { return r.json(); }).then(function(data) {
     if (data.count === 0) {
-      document.getElementById('results-area').innerHTML = horseLoadingHtml('Syncing today\'s runners...');
-      return fetch('/api/sync', { method: 'POST' }).catch(function() {});
+      var area = document.getElementById('results-area');
+      if (area) area.innerHTML = horseLoadingHtml(day === 'tomorrow' ? 'Syncing tomorrow\'s runners...' : 'Syncing today\'s runners...');
+      return fetch('/api/sync?day=' + day, { method: 'POST' }).catch(function() {});
     }
   }).catch(function() {});
 }

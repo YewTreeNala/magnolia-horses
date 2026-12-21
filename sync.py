@@ -173,28 +173,50 @@ def update_horse_ids_from_runners(app):
         return updated
 
 
-def sync_todays_races(app):
-    with app.app_context():
+def sync_races_for_day(app, day='today'):
+    """Fetch and store racecards for 'today' or 'tomorrow'.
 
-        _log("INFO", "Sync started")
+    Both days share the same Meeting/Race/Runner tables (scoped by
+    Meeting.date), so the stale-meeting pruning below has to be careful:
+    it must still clear out old, no-longer-current days the way it always
+    has (a 'today' sync used to see ALL meetings regardless of date and
+    delete anything not in the current fetch — which is what cleared out
+    yesterday's rows every morning), but it must never delete the OTHER
+    day's rows that a separate sync job is responsible for. We do that by
+    scoping the lookup/prune to dates <= the day being synced for 'today'
+    (keeps the old "clear anything stale, including past days" behaviour)
+    and to exactly the target date for 'tomorrow' (so it only ever manages
+    its own row). Meeting.date is a 'YYYY-MM-DD' string, which sorts the
+    same lexicographically as chronologically, so string comparison works.
+    """
+    with app.app_context():
+        from datetime import date as _date, timedelta as _timedelta
+        target_date = _date.today() if day == 'today' else _date.today() + _timedelta(days=1)
+        date_str_target = target_date.strftime('%Y-%m-%d')
+
+        _log("INFO", f"Sync started ({day})")
 
         # ── Fetch racecards ───────────────────────────────────────────────────
-        rc_resp = requests.get(f"{BASE_URL}/racecards/basic", auth=get_auth())
+        params = {} if day == 'today' else {'day': day}
+        rc_resp = requests.get(f"{BASE_URL}/racecards/basic", auth=get_auth(), params=params)
         if rc_resp.status_code != 200:
-            _log("ERROR", f"Racecard API error: {rc_resp.status_code} — {rc_resp.text[:200]}")
+            _log("ERROR", f"Racecard API error ({day}): {rc_resp.status_code} — {rc_resp.text[:200]}")
             db.session.commit()
             return
         racecards = rc_resp.json().get("racecards", [])
-        _log("INFO", f"Racecards fetched: {len(racecards)}")
+        _log("INFO", f"Racecards fetched ({day}): {len(racecards)}")
 
         # ── Fetch results ─────────────────────────────────────────────────────
+        # Only today's races have run, so only bother fetching/parsing
+        # results for 'today' — tomorrow's card has no results yet.
         results_by_key = {}
-        res_resp = requests.get(f"{BASE_URL}/results/today", auth=get_auth())
-        if res_resp.status_code == 200:
-            results_by_key = _parse_results(res_resp.json())
-            _log("INFO", f"Results fetched: {len(results_by_key)} race keys")
-        else:
-            _log("ERROR", f"Results API failed: {res_resp.status_code}")
+        if day == 'today':
+            res_resp = requests.get(f"{BASE_URL}/results/today", auth=get_auth())
+            if res_resp.status_code == 200:
+                results_by_key = _parse_results(res_resp.json())
+                _log("INFO", f"Results fetched: {len(results_by_key)} race keys")
+            else:
+                _log("ERROR", f"Results API failed: {res_resp.status_code}")
 
         # ── Load colour overrides ─────────────────────────────────────────────
         overrides = {
@@ -203,8 +225,17 @@ def sync_todays_races(app):
         }
 
         # ── Existing meetings lookup ──────────────────────────────────────────
+        # Scoped per the docstring above: 'today' still sees its own date
+        # and everything older (so stale past-day rows keep getting swept),
+        # 'tomorrow' sees only its own date, so neither sync's prune step
+        # can ever touch the other day's rows.
+        if day == 'today':
+            meetings_q = Meeting.query.filter(Meeting.date <= date_str_target)
+        else:
+            meetings_q = Meeting.query.filter(Meeting.date == date_str_target)
+
         existing_meetings = {}
-        for m in Meeting.query.order_by(Meeting.id).all():
+        for m in meetings_q.order_by(Meeting.id).all():
             key = f"{m.name.lower()}_{m.date}"
             if key not in existing_meetings:  # keep lowest ID
                 existing_meetings[key] = m
@@ -349,13 +380,23 @@ def sync_todays_races(app):
                     if position:
                         result_writes += 1
 
-        # Remove stale meetings
+        # Remove stale meetings (scoped per the docstring above)
         for key, meeting in list(existing_meetings.items()):
             if key not in seen_keys:
                 db.session.delete(meeting)
 
-        _log("INFO", f"Sync complete — {len(seen_keys)} meetings, {result_writes} position writes")
+        _log("INFO", f"Sync complete ({day}) — {len(seen_keys)} meetings, {result_writes} position writes")
         db.session.commit()
+
+
+def sync_todays_races(app):
+    """Back-compat name — existing callers (scheduler jobs, /api/sync)
+    keep working unchanged."""
+    sync_races_for_day(app, 'today')
+
+
+def sync_tomorrows_races(app):
+    sync_races_for_day(app, 'tomorrow')
 
 
 

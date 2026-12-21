@@ -5,7 +5,7 @@ from flask_login import LoginManager, login_user, logout_user, login_required, c
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
 from models import db, User, TaggedHorse, SavedSearch, EmailLog, Meeting, Race, Runner, RunnerHistory, ColourOverride, SyncLog, HorseProfile, HorseRun, HorseRunField, Tipster, Tip, TipResult, MT5Event, ControlMessage, ControlCommand, ControlFile, AIReview, AITaughtRule
-from sync import sync_todays_races, sync_horse_history, backfill_horse_history, archive_to_runner_history, update_horse_ids_from_runners
+from sync import sync_todays_races, sync_tomorrows_races, sync_horse_history, backfill_horse_history, archive_to_runner_history, update_horse_ids_from_runners
 from email_service import send_morning_alerts
 from betfair_lookup import get_betfair_market_url
 import json
@@ -15,7 +15,7 @@ import hmac
 import hashlib
 import base64
 import time
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 
 load_dotenv()
 
@@ -378,7 +378,23 @@ scheduler.add_job(func=lambda: archive_to_runner_history(app), trigger='cron', h
 scheduler.add_job(func=lambda: archive_to_runner_history(app), trigger='cron', hour=23, minute=30)
 scheduler.add_job(func=lambda: update_horse_ids_from_runners(app), trigger='cron', hour=18, minute=0)
 scheduler.add_job(func=lambda: sync_and_settle(app), trigger='interval', minutes=30)
+# Tomorrow's card updates roughly hourly on the API's own side, vs every
+# 10 min for today — matched here. No results/settlement involved since
+# tomorrow's races haven't run yet.
+scheduler.add_job(func=lambda: sync_tomorrows_races(app), trigger='interval', minutes=60)
 scheduler.start()
+
+
+def _resolve_day():
+    """Shared helper for endpoints that now take an optional ?day=today|tomorrow.
+    Anything else (missing, blank, unrecognised) falls back to 'today', so
+    every existing caller that never sends the param keeps working exactly
+    as before. Returns (day, date_str)."""
+    day = (request.args.get('day') or 'today').strip().lower()
+    if day not in ('today', 'tomorrow'):
+        day = 'today'
+    target = date.today() if day == 'today' else date.today() + timedelta(days=1)
+    return day, target.strftime('%Y-%m-%d')
 
 
 def is_admin():
@@ -902,29 +918,32 @@ def toggle_search_alert(search_id):
 
 @app.route('/api/check-today')
 def check_today():
-    today = date.today().strftime('%Y-%m-%d')
-    count = db.session.query(Runner).join(Race).join(Meeting).filter(Meeting.date == today).count()
-    return jsonify({'count': count, 'date': today})
+    day, target_date = _resolve_day()
+    count = db.session.query(Runner).join(Race).join(Meeting).filter(Meeting.date == target_date).count()
+    return jsonify({'count': count, 'date': target_date, 'day': day})
 
 
 # Dropdown options change only when the racecards do, so they're cached
-# for the day rather than re-running three DISTINCT scans on every page
-# load. Keyed by date so it refreshes naturally after each sync.
-_options_cache = {'date': None, 'data': None}
+# per date rather than re-running three DISTINCT scans on every page
+# load. Keyed by date (today's and tomorrow's cache independently, each
+# refreshing naturally after its own sync) rather than just 'today' so
+# the two days never clobber each other's cached entry.
+_options_cache = {}
 
 
 @app.route('/api/options')
 def options():
-    today = date.today().strftime('%Y-%m-%d')
-    if _options_cache['date'] == today and _options_cache['data'] is not None:
-        return jsonify(_options_cache['data'])
+    day, target_date = _resolve_day()
+    cached = _options_cache.get(target_date)
+    if cached is not None:
+        return jsonify(cached)
 
-    # One pass over today's runners instead of three full-table DISTINCT
+    # One pass over the day's runners instead of three full-table DISTINCT
     # scans - the old version scanned every Runner row ever stored, not
-    # just today's, which got slower as the table grew.
+    # just the day in question, which got slower as the table grew.
     rows = (db.session.query(Runner.jockey, Runner.trainer, Runner.owner)
             .join(Race).join(Meeting)
-            .filter(Meeting.date == today).all())
+            .filter(Meeting.date == target_date).all())
 
     jockeys, trainers, owners = set(), set(), set()
     for j, t, o in rows:
@@ -937,8 +956,16 @@ def options():
         'trainers': sorted(trainers),
         'owners':   sorted(owners),
     }
-    _options_cache['date'] = today
-    _options_cache['data'] = data
+    # Keep the cache from growing unbounded without evicting the OTHER
+    # valid day's entry (today's and tomorrow's can both be cached at
+    # once — clearing the whole dict here would thrash the cache if both
+    # are being viewed around the same time). Only drop entries that are
+    # neither of today's/tomorrow's current dates (i.e. stale, from a
+    # previous day).
+    valid_dates = {date.today().strftime('%Y-%m-%d'), (date.today() + timedelta(days=1)).strftime('%Y-%m-%d')}
+    for stale_date in [d for d in _options_cache if d not in valid_dates]:
+        del _options_cache[stale_date]
+    _options_cache[target_date] = data
     return jsonify(data)
 
 
@@ -954,8 +981,8 @@ def search():
     uk_only  = request.args.get('uk_only',  'true').strip().lower() == 'true'
     ai_names = request.args.get('ai_names', '').strip()
 
-    today = date.today().strftime('%Y-%m-%d')
-    query = db.session.query(Runner).join(Race).join(Meeting).filter(Meeting.date == today)
+    day, target_date = _resolve_day()
+    query = db.session.query(Runner).join(Race).join(Meeting).filter(Meeting.date == target_date)
 
     if trainer: query = query.filter(Runner.trainer == trainer)
     if jockey:  query = query.filter(Runner.jockey == jockey)
@@ -1188,8 +1215,8 @@ def run_all_searches():
     searches = SavedSearch.query.filter_by(user_id=current_user.id).all()
     if not searches:
         return jsonify([])
-    today       = date.today().strftime('%Y-%m-%d')
-    all_runners = db.session.query(Runner).join(Race).join(Meeting).filter(Meeting.date == today).all()
+    day, target_date = _resolve_day()
+    all_runners = db.session.query(Runner).join(Race).join(Meeting).filter(Meeting.date == target_date).all()
     tagged_map  = {t.horse_name.lower(): t.notes or ''
                    for t in TaggedHorse.query.filter_by(user_id=current_user.id).all()}
     matched_ids  = {}  # id -> runner
@@ -1286,10 +1313,14 @@ def run_all_searches():
 def manual_sync():
     if not is_admin():
         return jsonify({'error': 'Forbidden'}), 403
-    sync_todays_races(app)
-    _settle_pending_tips()
-    update_horse_ids_from_runners(app)
-    return jsonify({'status': 'ok'})
+    day, _target_date = _resolve_day()
+    if day == 'tomorrow':
+        sync_tomorrows_races(app)
+    else:
+        sync_todays_races(app)
+        _settle_pending_tips()
+        update_horse_ids_from_runners(app)
+    return jsonify({'status': 'ok', 'day': day})
 
 
 @app.route('/api/sync-log')
