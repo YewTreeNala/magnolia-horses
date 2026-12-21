@@ -1483,7 +1483,7 @@ if (runAllBtn) {
   runAllBtn.addEventListener('click', function() {
     window._allRaceData = null; runAllBtn.textContent = 'Running...'; runAllBtn.disabled = true;
     document.getElementById('spinner').classList.add('active');
-    fetch('/api/run-all-searches').then(function(r) { return r.json(); })
+    fetch('/api/run-all-searches?day=' + currentDay).then(function(r) { return r.json(); })
       .then(function(data) { cacheRunners(data); renderResults(data); populateMeetingDropdown(data); })
       .catch(function() { document.getElementById('results-area').innerHTML = '<div class="empty-state"><div>Could not run searches.</div></div>'; })
       .finally(function() { runAllBtn.innerHTML = '&#9654; Run all saved searches'; runAllBtn.disabled = false; document.getElementById('spinner').classList.remove('active'); });
@@ -2182,8 +2182,8 @@ function handleRaceHeaderClick(el) {
   // Fetch full field + run-all-searches (for match reasons) in parallel
   document.getElementById('spinner').classList.add('active');
   Promise.all([
-    fetch('/api/search?uk_only=false').then(function(r) { return r.json(); }),
-    fetch('/api/run-all-searches').then(function(r) { return r.json(); })
+    fetch('/api/search?uk_only=false&day=' + currentDay).then(function(r) { return r.json(); }),
+    fetch('/api/run-all-searches?day=' + currentDay).then(function(r) { return r.json(); })
   ])
     .then(function(results) {
       window._allRaceData    = results[0];
