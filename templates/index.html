@@ -1390,10 +1390,13 @@ function runSearch() {
       params.append('ai_names', data.names.join('|'));
       params.append('day',      currentDay);
       return fetch('/api/search?' + params.toString())
-        .then(function(r) { return r.json(); })
+        .then(function(r) {
+          if (!r.ok) { throw new Error('Server returned ' + r.status); }
+          return r.json();
+        })
         .then(function(results) { cacheRunners(results); renderResults(results); populateMeetingDropdown(results); });
     })
-    .catch(function() { document.getElementById('results-area').innerHTML = '<div class="empty-state"><div>Could not connect to the server.</div></div>'; })
+    .catch(function(err) { showSearchError(err); })
     .finally(function() { document.getElementById('spinner').classList.remove('active'); });
     return;
   }
@@ -1413,9 +1416,12 @@ function runSearch() {
   params.append('uk_only', f.uk_only ? 'true' : 'false');
   params.append('day',     currentDay);
   fetch('/api/search?' + params.toString())
-    .then(function(r) { return r.json(); })
+    .then(function(r) {
+      if (!r.ok) { throw new Error('Server returned ' + r.status); }
+      return r.json();
+    })
     .then(function(data) { cacheRunners(data); renderResults(data); populateMeetingDropdown(data); })
-    .catch(function() { document.getElementById('results-area').innerHTML = '<div class="empty-state"><div>Could not connect to the server.</div></div>'; })
+    .catch(function(err) { showSearchError(err); })
     .finally(function() { document.getElementById('spinner').classList.remove('active'); });
 }
 
@@ -1620,16 +1626,25 @@ function checkEditSearchParam() {
       document.getElementById('spinner').classList.add('active');
       var area = document.getElementById('results-area');
       if(area) area.innerHTML = horseLoadingHtml('Running saved searches…');
-      fetch('/api/run-all-searches').then(function(r) { return r.json(); })
+      fetch('/api/run-all-searches?day=' + currentDay)
+        .then(function(r) {
+          if (!r.ok) { throw new Error('Server returned ' + r.status); }
+          return r.json();
+        })
         .then(function(data) {
           document.getElementById('spinner').classList.remove('active');
           cacheRunners(data);
           renderResults(data);
           populateMeetingDropdown(data);
         })
-        .catch(function() {
+        .catch(function(err) {
+          // A real failure here (as opposed to simply having no saved
+          // searches, which never reaches this branch) was previously
+          // swallowed into the generic "Choose a search to begin" prompt -
+          // indistinguishable from the page doing nothing. Show the actual
+          // error instead so it's diagnosable.
           document.getElementById('spinner').classList.remove('active');
-          showStartPrompt();
+          showSearchError(err);
         });
     } else {
       showStartPrompt();

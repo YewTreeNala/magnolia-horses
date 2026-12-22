@@ -3,6 +3,7 @@ from flask import Flask, render_template, request, jsonify, redirect, url_for, f
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
 from sqlalchemy.orm import contains_eager
+from werkzeug.exceptions import HTTPException
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
 from models import db, User, TaggedHorse, SavedSearch, EmailLog, Meeting, Race, Runner, RunnerHistory, ColourOverride, SyncLog, HorseProfile, HorseRun, HorseRunField, Tipster, Tip, TipResult, MT5Event, ControlMessage, ControlCommand, ControlFile, AIReview, AITaughtRule
@@ -40,6 +41,24 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_size': 20, 'max_overflow': 10, 'pool_timeout': 10}
 
 db.init_app(app)
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(e):
+    # Every /api/* route is consumed by fetch(...).then(r => r.json()) on
+    # the frontend. Without this, ANY unhandled error (a bug, a DB pool
+    # timeout, anything) falls through to Flask's default HTML error page,
+    # which breaks that .json() call with a parse error that most call
+    # sites don't catch - indistinguishable from the page "doing nothing".
+    # Page routes (not /api/*) are unaffected - they keep Flask's normal
+    # HTML error handling via the re-raise below.
+    if not request.path.startswith('/api/'):
+        raise e
+    if isinstance(e, HTTPException):
+        return jsonify({'error': e.description or e.name}), e.code
+    app.logger.exception('Unhandled error on %s', request.path)
+    return jsonify({'error': 'Internal server error - please try again'}), 500
+
 
 login_manager = LoginManager()
 login_manager.init_app(app)
