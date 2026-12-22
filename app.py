@@ -2,6 +2,7 @@
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
+from sqlalchemy.orm import contains_eager
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
 from models import db, User, TaggedHorse, SavedSearch, EmailLog, Meeting, Race, Runner, RunnerHistory, ColourOverride, SyncLog, HorseProfile, HorseRun, HorseRunField, Tipster, Tip, TipResult, MT5Event, ControlMessage, ControlCommand, ControlFile, AIReview, AITaughtRule
@@ -31,6 +32,12 @@ if database_url.startswith('postgresql://'):
     database_url = database_url.replace('postgresql://', 'postgresql+psycopg2://', 1)
 app.config['SQLALCHEMY_DATABASE_URI'] = database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+# Gunicorn now runs 2 workers x 8 threads (16 possible concurrent request
+# handlers - see nixpacks.toml), which can exceed SQLAlchemy's default pool
+# (5 + 10 overflow = 15) under load, leaving a request to wait for a free
+# connection. Sized to comfortably cover that, plus headroom for the
+# scheduler's own background jobs running on their own connections.
+app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_size': 20, 'max_overflow': 10, 'pool_timeout': 10}
 
 db.init_app(app)
 
@@ -982,7 +989,16 @@ def search():
     ai_names = request.args.get('ai_names', '').strip()
 
     day, target_date = _resolve_day()
-    query = db.session.query(Runner).join(Race).join(Meeting).filter(Meeting.date == target_date)
+    # contains_eager tells the ORM to populate r.race/r.race.meeting from the
+    # columns this join already fetches, instead of issuing a fresh lazy-load
+    # query the first time each runner's .race/.race.meeting is accessed below
+    # (is_uk_course(), sort_by_meeting/sort_by_time, build_race_obj) - without
+    # it this was ~1 extra query per distinct race plus 1 per distinct
+    # meeting, every single search.
+    query = (db.session.query(Runner)
+             .join(Race).join(Meeting)
+             .options(contains_eager(Runner.race).contains_eager(Race.meeting))
+             .filter(Meeting.date == target_date))
 
     if trainer: query = query.filter(Runner.trainer == trainer)
     if jockey:  query = query.filter(Runner.jockey == jockey)
@@ -1216,7 +1232,13 @@ def run_all_searches():
     if not searches:
         return jsonify([])
     day, target_date = _resolve_day()
-    all_runners = db.session.query(Runner).join(Race).join(Meeting).filter(Meeting.date == target_date).all()
+    # Same N+1 fix as /api/search - this loop below accesses r.race.meeting
+    # for every runner (favourites, uk_only filtering, AI mode) which would
+    # otherwise lazy-load a query per distinct race/meeting.
+    all_runners = (db.session.query(Runner)
+                   .join(Race).join(Meeting)
+                   .options(contains_eager(Runner.race).contains_eager(Race.meeting))
+                   .filter(Meeting.date == target_date).all())
     tagged_map  = {t.horse_name.lower(): t.notes or ''
                    for t in TaggedHorse.query.filter_by(user_id=current_user.id).all()}
     matched_ids  = {}  # id -> runner
