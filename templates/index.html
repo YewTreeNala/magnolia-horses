@@ -70,25 +70,20 @@
     .results-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; font-size: 13px; color: var(--text2); }
     .empty-state { text-align: center; padding: 3rem 1rem; color: var(--text2); font-size: 14px; background: var(--surface); border-radius: var(--radius-lg); border: 0.5px solid var(--border); }
     .empty-state .empty-icon { font-size: 32px; margin-bottom: 0.5rem; opacity: 0.5; }
-    .empty-icon.running-horse { display: inline-block; animation: horse-gallop 0.9s ease-in-out infinite; }
-    @keyframes horse-gallop {
-      0%, 100% { transform: translateX(0) translateY(0); }
-      25%      { transform: translateX(3px) translateY(-4px); }
-      50%      { transform: translateX(6px) translateY(0); }
-      75%      { transform: translateX(3px) translateY(-2px); }
-    }
-    /* Loading state: horse gallops across the full width when there's room, else a small in-place gallop */
-    .loading-state .horse-track { position: relative; height: 40px; margin: 0 auto 0.5rem; overflow: hidden; }
-    .loading-state .horse-mover { position: absolute; top: 0; left: 0; font-size: 30px; line-height: 1; animation: horse-run-across 2.6s ease-in-out infinite alternate; }
-    .loading-state .horse-sprite { display: inline-block; animation: horse-gallop 0.3s ease-in-out infinite; }
-    .loading-state .horse-compact { display: none; }
+    /* Loading state: a real galloping-horse clip (Muybridge's 1878 running-horse
+       sequence, public domain) runs across the full width when there's room,
+       else a bigger in-place version on narrow screens. The source clip faces
+       left, so it's flipped to face right — the direction it travels. */
+    .loading-state .horse-track { position: relative; height: 110px; margin: 0 auto 0.5rem; overflow: hidden; }
+    .loading-state .horse-mover-img { position: absolute; top: 0; left: 0; height: 110px; width: auto; transform: scaleX(-1); animation: horse-run-across 3.2s linear infinite; }
+    .loading-state .horse-compact-img { display: none; height: 90px; width: auto; transform: scaleX(-1); }
     @keyframes horse-run-across {
-      0%   { left: 0; }
-      100% { left: calc(100% - 34px); }
+      0%   { left: -20%; }
+      100% { left: 100%; }
     }
     @media (max-width: 700px) {
       .loading-state .horse-track { display: none; }
-      .loading-state .horse-compact { display: inline-block; }
+      .loading-state .horse-compact-img { display: inline-block; }
     }
 
     .meeting-block { margin-bottom: 1.5rem; }
@@ -371,8 +366,8 @@
 
   <div id="results-area">
     <div class="empty-state loading-state">
-      <div class="horse-track"><span class="horse-mover"><span class="horse-sprite">&#128014;</span></span></div>
-      <div class="empty-icon running-horse horse-compact">&#128014;</div>
+      <div class="horse-track"><img class="horse-mover-img" src="/static/horse-run.gif" alt="Running horse"></div>
+      <img class="horse-compact-img" src="/static/horse-run.gif" alt="Running horse">
       <div>Loading today's runners...</div>
     </div>
   </div>
@@ -440,6 +435,7 @@
       <label for="tag-notes">My notes</label>
       <textarea id="tag-notes" placeholder="e.g. Good on soft ground, watch next time out..."></textarea>
     </div>
+    <div id="tag-modal-error" style="display:none;color:#b42318;font-size:13px;margin-bottom:8px"></div>
     <div class="modal-btns">
       <button class="modal-btn-primary" id="tag-modal-save">&#9825; Tag horse</button>
       <button class="modal-btn-secondary" id="tag-modal-cancel">Cancel</button>
@@ -601,13 +597,14 @@ function escHtml(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-// Shared loading indicator: a galloping horse that runs across the width of
-// results-area when there's room (desktop), falling back to a small in-place
-// gallop on narrow screens (see .loading-state CSS / 700px breakpoint).
+// Shared loading indicator: Muybridge's real galloping-horse-and-jockey
+// sequence (public domain, 1878) runs across the width of results-area when
+// there's room (desktop), falling back to a bigger in-place clip on narrow
+// screens (see .loading-state CSS / 700px breakpoint).
 function horseLoadingHtml(message) {
   return '<div class="empty-state loading-state">'
-    + '<div class="horse-track"><span class="horse-mover"><span class="horse-sprite">&#128014;</span></span></div>'
-    + '<div class="empty-icon running-horse horse-compact">&#128014;</div>'
+    + '<div class="horse-track"><img class="horse-mover-img" src="/static/horse-run.gif" alt="Running horse"></div>'
+    + '<img class="horse-compact-img" src="/static/horse-run.gif" alt="Running horse">'
     + '<div>' + message + '</div>'
     + '</div>';
 }
@@ -838,6 +835,8 @@ function openTagModal(horseName) {
   document.getElementById('tag-notes').value = isTagged ? taggedMap[key] : '';
   document.getElementById('tag-modal-save').innerHTML = isTagged ? '&#9829; Update tag' : '&#9825; Tag horse';
   document.getElementById('tag-modal-remove').style.display = isTagged ? 'inline-block' : 'none';
+  var errEl = document.getElementById('tag-modal-error');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
   document.getElementById('tag-modal').classList.add('open');
   setTimeout(function() { document.getElementById('tag-notes').focus(); }, 50);
 
@@ -892,18 +891,51 @@ function openTagModal(horseName) {
   }
 }
 
+function showTagModalError(msg) {
+  var errEl = document.getElementById('tag-modal-error');
+  if (!errEl) return;
+  errEl.textContent = msg;
+  errEl.style.display = 'block';
+}
+
 function saveTag() {
   if (!pendingHorse) return;
   var horseName = pendingHorse, notes = document.getElementById('tag-notes').value.trim();
+  var btn = document.getElementById('tag-modal-save');
+  var origLabel = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = 'Saving...';
+  var errEl = document.getElementById('tag-modal-error');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
   fetch('/api/tag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ horse_name: horseName, notes: notes }) })
-    .then(function() { taggedMap[horseName.toLowerCase()] = notes; refreshTagButtons(horseName); closeTagModal(); });
+    .then(function(resp) {
+      if (!resp.ok) throw new Error('Server returned ' + resp.status);
+      return resp.json();
+    })
+    .then(function() { taggedMap[horseName.toLowerCase()] = notes; refreshTagButtons(horseName); closeTagModal(); })
+    .catch(function(err) {
+      showTagModalError('Could not save — ' + (err && err.message ? err.message : 'connection problem') + '. Please try again.');
+      btn.disabled = false; btn.innerHTML = origLabel;
+    });
 }
 
 function removeTag() {
   if (!pendingHorse) return;
   var horseName = pendingHorse;
+  var btn = document.getElementById('tag-modal-remove');
+  var origLabel = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = 'Removing...';
+  var errEl = document.getElementById('tag-modal-error');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
   fetch('/api/untag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ horse_name: horseName }) })
-    .then(function() { delete taggedMap[horseName.toLowerCase()]; refreshTagButtons(horseName); closeTagModal(); });
+    .then(function(resp) {
+      if (!resp.ok) throw new Error('Server returned ' + resp.status);
+      return resp.json();
+    })
+    .then(function() { delete taggedMap[horseName.toLowerCase()]; refreshTagButtons(horseName); closeTagModal(); })
+    .catch(function(err) {
+      showTagModalError('Could not remove tag — ' + (err && err.message ? err.message : 'connection problem') + '. Please try again.');
+      btn.disabled = false; btn.innerHTML = origLabel;
+    });
 }
 
 function closeTagModal() { document.getElementById('tag-modal').classList.remove('open'); pendingHorse = null; }
