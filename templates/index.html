@@ -834,7 +834,16 @@ function openTagModal(horseName) {
   }
   document.getElementById('tag-detail-grid').innerHTML = gh;
   document.getElementById('tag-notes').value = isTagged ? taggedMap[key] : '';
+  // Always reset both buttons to enabled here. saveTag()/removeTag() disable
+  // whichever button they're acting on while a request is in flight, but
+  // the modal is a single shared element reused for every horse - nothing
+  // previously re-enabled it after a SUCCESSFUL save/remove (closeTagModal
+  // never touched button state), so the very next horse you opened inherited
+  // a permanently disabled Save button: clicking it did nothing at all - no
+  // request, no error - because disabled buttons don't fire click handlers.
+  document.getElementById('tag-modal-save').disabled = false;
   document.getElementById('tag-modal-save').innerHTML = isTagged ? '&#9829; Update tag' : '&#9825; Tag horse';
+  document.getElementById('tag-modal-remove').disabled = false;
   document.getElementById('tag-modal-remove').style.display = isTagged ? 'inline-block' : 'none';
   var errEl = document.getElementById('tag-modal-error');
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
