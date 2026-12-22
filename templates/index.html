@@ -564,6 +564,7 @@ var STORAGE_KEY     = 'magnolia_filters_v4';
 var taggedMap       = {};
 var pendingHorse    = null;
 var _tagHistoryController = null; // lets us cancel the tag-modal's form-history fetch (see openTagModal/closeTagModal)
+var _tagBetfairController = null; // lets us cancel the tag-modal's own Betfair-link fetch (see openTagModal/closeTagModal)
 var savedSearches   = [];
 var dropdownData    = { jockey: [], trainer: [], owner: [] };
 var selectedValues  = { jockey: '', trainer: '', owner: '' };
@@ -843,6 +844,13 @@ function openTagModal(horseName) {
   // Betfair Exchange link — admin-only, looked up live each time the
   // modal opens since markets/odds change constantly and this is a
   // low-frequency, on-demand call (not run across every search result).
+  // Tracked with its own AbortController (like the form-history fetch
+  // below) so Save/Remove/Close can cancel it rather than leave it
+  // running - though note that cancelling it client-side only stops the
+  // browser waiting; it does not free the server thread if that thread
+  // is already blocked inside the proxy call (see betfair_lookup.py).
+  if (_tagBetfairController) { _tagBetfairController.abort(); }
+  _tagBetfairController = new AbortController();
   var bfWrap = document.getElementById('tag-modal-betfair');
   if (IS_ADMIN && bfWrap) {
     bfWrap.style.display = 'none';
@@ -851,12 +859,12 @@ function openTagModal(horseName) {
               + '&time=' + encodeURIComponent(r._time)
               + '&horse=' + encodeURIComponent(horseName)
               + '&date=' + encodeURIComponent(r._date);
-      fetch(bfq).then(function(resp) { return resp.json(); }).then(function(res) {
+      fetch(bfq, { signal: _tagBetfairController.signal }).then(function(resp) { return resp.json(); }).then(function(res) {
         if (res && res.url) {
           document.getElementById('tag-modal-betfair-link').href = res.url;
           bfWrap.style.display = 'block';
         }
-      }).catch(function() { /* silently omit the button on failure */ });
+      }).catch(function() { /* silently omit the button on failure (including abort) */ });
     }
   }
 
@@ -925,6 +933,7 @@ function saveTag() {
   // Betfair odds lookups still running in the background - so the save
   // itself is never left waiting behind them.
   if (_tagHistoryController) { _tagHistoryController.abort(); _tagHistoryController = null; }
+  if (_tagBetfairController) { _tagBetfairController.abort(); _tagBetfairController = null; }
   if (_bfOddsController) { _bfOddsController.abort(); _bfOddsController = null; }
   if (_bfOddsTimer) { clearTimeout(_bfOddsTimer); _bfOddsTimer = null; }
   _bfOddsGeneration++;
@@ -950,6 +959,7 @@ function saveTag() {
 function removeTag() {
   if (!pendingHorse) return;
   if (_tagHistoryController) { _tagHistoryController.abort(); _tagHistoryController = null; }
+  if (_tagBetfairController) { _tagBetfairController.abort(); _tagBetfairController = null; }
   if (_bfOddsController) { _bfOddsController.abort(); _bfOddsController = null; }
   if (_bfOddsTimer) { clearTimeout(_bfOddsTimer); _bfOddsTimer = null; }
   _bfOddsGeneration++;
@@ -973,6 +983,7 @@ function removeTag() {
 
 function closeTagModal() {
   if (_tagHistoryController) { _tagHistoryController.abort(); _tagHistoryController = null; }
+  if (_tagBetfairController) { _tagBetfairController.abort(); _tagBetfairController = null; }
   document.getElementById('tag-modal').classList.remove('open');
   pendingHorse = null;
 }

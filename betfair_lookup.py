@@ -25,7 +25,14 @@ import requests
 
 log = logging.getLogger('betfair_lookup')
 
-TIMEOUT_SECONDS = 8
+# requests' timeout=N applies separately to the connect phase AND the read
+# phase - a single number N does not cap the call at N seconds overall, it
+# can take up to ~2N (seen in practice: a call logged at 19.5s against the
+# old TIMEOUT_SECONDS=8). Since Flask/gunicorn ties up one worker thread
+# for the entire duration of each call, that doubling directly starves
+# unrelated requests (e.g. saving a tag) of a free thread. Using an
+# explicit (connect, read) tuple caps every call's worst case tightly.
+TIMEOUT_SECONDS = (3, 4)  # (connect, read) - worst case ~7s, not ~16s
 
 
 def _proxy_config():
