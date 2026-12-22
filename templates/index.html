@@ -2675,16 +2675,20 @@ function loadBetfairOdds() {
   _bfOddsController = new AbortController();
   var signal = _bfOddsController.signal;
 
-  // Bounded concurrency. Each betfair-link lookup can take up to 8s (it
+  // Bounded concurrency. Each betfair-link lookup can take up to ~7s (it
   // calls out to the VPS Betfair proxy), and the server only has a limited
-  // pool of request-handling threads. The old code fired one fetch per
-  // runner on a fixed 500ms stagger regardless of whether earlier ones had
-  // finished - on a full card (150+ runners) that kept most of the
-  // server's threads busy with odds lookups continuously for over a
-  // minute, starving unrelated requests (e.g. saving a tag) until they
-  // timed out. Capping how many of these run at once keeps the rest of
-  // the thread pool free no matter how many runners are on screen.
-  var CONCURRENCY = 3;
+  // pool of request-handling threads. Aborting on save (see saveTag())
+  // stops any FUTURE odds fetch from starting and stops the browser from
+  // waiting on ones in flight - but it cannot interrupt a fetch the
+  // server has already started processing: that server-side thread keeps
+  // running the blocking Betfair call to completion regardless of what
+  // the browser does. So every concurrently in-flight lookup is a window,
+  // up to ~7s wide, during which a save can land on a busy server and
+  // have to wait. Keeping this at 1 (rather than running several at
+  // once) means that window is as small as it can be - at most one
+  // lookup can ever be holding a thread when you hit save - at the cost
+  // of odds appearing on screen more slowly for a full card.
+  var CONCURRENCY = 1;
   var idx = 0;
 
   function next() {
