@@ -2628,46 +2628,58 @@ function scheduleBetfairOdds() {
 
 function loadBetfairOdds() {
   var now = new Date();
+  var todayStr = now.toISOString().slice(0,10);
   var cells = Array.from(document.querySelectorAll('td[data-bf-horse]'));
   cells = cells.filter(function(cell) {
-    var d = cell.getAttribute('data-bf-date');
-    var todayStr = now.toISOString().slice(0,10);
-    return d === todayStr;
+    return cell.getAttribute('data-bf-date') === todayStr && !cell.getAttribute('data-bf-loaded');
   });
   if(!cells.length) return;
-  var delay = 0;
-  cells.forEach(function(cell) {
-    setTimeout(function() {
-      if(cell.getAttribute('data-bf-loaded')) return;
-      cell.setAttribute('data-bf-loaded', '1');
-      var horse  = cell.getAttribute('data-bf-horse');
-      var course = cell.getAttribute('data-bf-course');
-      var time   = cell.getAttribute('data-bf-time');
-      var date   = cell.getAttribute('data-bf-date');
-      fetch('/api/betfair-link?horse=' + encodeURIComponent(horse) +
-            '&course=' + encodeURIComponent(course) +
-            '&time=' + encodeURIComponent(time) +
-            '&date=' + encodeURIComponent(date))
-        .then(function(r) { return r.json(); })
-        .then(function(d) {
-          var span = cell.querySelector('.bf-odds');
-          if(!span) return;
-          if(d.best_back_price) {
-            var frac = decToFrac(d.best_back_price);
-            span.style.color = 'var(--brand)';
-            span.style.fontWeight = '600';
-            span.style.fontSize = '13px';
-            if(d.url) {
-              span.innerHTML = '<a href="' + escHtml(d.url) + '" target="_blank" rel="noopener" style="color:var(--brand);text-decoration:none;font-weight:600;font-size:13px">' + escHtml(frac) + '</a>';
-            } else {
-              span.textContent = frac;
-            }
+
+  // Bounded concurrency. Each betfair-link lookup can take up to 8s (it
+  // calls out to the VPS Betfair proxy), and the server only has a limited
+  // pool of request-handling threads. The old code fired one fetch per
+  // runner on a fixed 500ms stagger regardless of whether earlier ones had
+  // finished - on a full card (150+ runners) that kept most of the
+  // server's threads busy with odds lookups continuously for over a
+  // minute, starving unrelated requests (e.g. saving a tag) until they
+  // timed out. Capping how many of these run at once keeps the rest of
+  // the thread pool free no matter how many runners are on screen.
+  var CONCURRENCY = 3;
+  var idx = 0;
+
+  function next() {
+    if (idx >= cells.length) return;
+    var cell = cells[idx++];
+    cell.setAttribute('data-bf-loaded', '1');
+    var horse  = cell.getAttribute('data-bf-horse');
+    var course = cell.getAttribute('data-bf-course');
+    var time   = cell.getAttribute('data-bf-time');
+    var date   = cell.getAttribute('data-bf-date');
+    fetch('/api/betfair-link?horse=' + encodeURIComponent(horse) +
+          '&course=' + encodeURIComponent(course) +
+          '&time=' + encodeURIComponent(time) +
+          '&date=' + encodeURIComponent(date))
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var span = cell.querySelector('.bf-odds');
+        if(!span) return;
+        if(d.best_back_price) {
+          var frac = decToFrac(d.best_back_price);
+          span.style.color = 'var(--brand)';
+          span.style.fontWeight = '600';
+          span.style.fontSize = '13px';
+          if(d.url) {
+            span.innerHTML = '<a href="' + escHtml(d.url) + '" target="_blank" rel="noopener" style="color:var(--brand);text-decoration:none;font-weight:600;font-size:13px">' + escHtml(frac) + '</a>';
+          } else {
+            span.textContent = frac;
           }
-        })
-        .catch(function(){});
-    }, delay);
-    delay += 500;
-  });
+        }
+      })
+      .catch(function(){})
+      .finally(next);
+  }
+
+  for (var w = 0; w < CONCURRENCY && w < cells.length; w++) next();
 }
 
 function decToFrac(dec) {
