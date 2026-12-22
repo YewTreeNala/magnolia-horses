@@ -72,11 +72,10 @@
     .empty-state .empty-icon { font-size: 32px; margin-bottom: 0.5rem; opacity: 0.5; }
     /* Loading state: a real galloping-horse clip (Muybridge's 1878 running-horse
        sequence, public domain) runs across the full width when there's room,
-       else a bigger in-place version on narrow screens. The source clip faces
-       left, so it's flipped to face right — the direction it travels. */
+       else a bigger in-place version on narrow screens. */
     .loading-state .horse-track { position: relative; height: 110px; margin: 0 auto 0.5rem; overflow: hidden; }
-    .loading-state .horse-mover-img { position: absolute; top: 0; left: 0; height: 110px; width: auto; transform: scaleX(-1); animation: horse-run-across 3.2s linear infinite; }
-    .loading-state .horse-compact-img { display: none; height: 90px; width: auto; transform: scaleX(-1); }
+    .loading-state .horse-mover-img { position: absolute; top: 0; left: 0; height: 110px; width: auto; animation: horse-run-across 3.2s linear infinite; }
+    .loading-state .horse-compact-img { display: none; height: 90px; width: auto; }
     @keyframes horse-run-across {
       0%   { left: -20%; }
       100% { left: 100%; }
@@ -564,6 +563,7 @@ function toggleDay(){
 var STORAGE_KEY     = 'magnolia_filters_v4';
 var taggedMap       = {};
 var pendingHorse    = null;
+var _tagHistoryController = null; // lets us cancel the tag-modal's form-history fetch (see openTagModal/closeTagModal)
 var savedSearches   = [];
 var dropdownData    = { jockey: [], trainer: [], owner: [] };
 var selectedValues  = { jockey: '', trainer: '', owner: '' };
@@ -860,7 +860,12 @@ function openTagModal(horseName) {
     }
   }
 
-  // Load form history and tipster history
+  // Load form history and tipster history. This fetch is read-only and
+  // purely informational, so it must never hold up Save/Remove or keep
+  // running after the modal's closed - it's cancelled in closeTagModal()
+  // and at the start of saveTag()/removeTag().
+  if (_tagHistoryController) { _tagHistoryController.abort(); }
+  _tagHistoryController = new AbortController();
   var histSection = document.getElementById('tag-modal-history');
   var histBody = document.getElementById('tag-modal-history-body');
   if(histSection && histBody) {
@@ -871,13 +876,16 @@ function openTagModal(horseName) {
     var hId = rr.horse_id || null;
     if(hId) {
       histSection.style.display = 'block';
-      fetch('/api/horse-history/' + hId).then(function(r){return r.json();}).then(function(runs){
+      fetch('/api/horse-history/' + hId, { signal: _tagHistoryController.signal }).then(function(r){return r.json();}).then(function(runs){
         var html = renderHistoryRunsHtml(runs, []);
         // Append tipster section
         var tkey=horseName.toLowerCase().trim();
         var tdata=tippedHorses[tkey];
         if(tdata&&tdata.tips&&tdata.tips.length) html+=buildTipsterHistoryHtml(tdata.tips);
         histBody.innerHTML = html || '<div style="text-align:center;padding:1rem;color:var(--text3)">No history available.</div>';
+      }).catch(function(err){
+        if (err && err.name === 'AbortError') return; // cancelled on purpose - modal closed or save clicked
+        histBody.innerHTML = '<div style="text-align:center;padding:1rem;color:var(--text3)">Could not load form history.</div>';
       });
     } else {
       // No horse_id but check tipster history
@@ -898,35 +906,52 @@ function showTagModalError(msg) {
   errEl.style.display = 'block';
 }
 
+// A plain fetch() will hang forever if the server never replies (e.g. a
+// stuck worker) - that's what left "Saving..." stuck on screen with no
+// error. This bounds every tag save/remove to a fixed wait so the button
+// always comes back with a clear message instead of hanging indefinitely.
+function fetchWithTimeout(url, opts, ms) {
+  var controller = new AbortController();
+  var timer = setTimeout(function() { controller.abort(); }, ms);
+  opts = opts || {};
+  opts.signal = controller.signal;
+  return fetch(url, opts).finally(function() { clearTimeout(timer); });
+}
+
 function saveTag() {
   if (!pendingHorse) return;
+  // Stop the (read-only, purely informational) form-history fetch right
+  // away so it can't sit in the queue ahead of this save on a request.
+  if (_tagHistoryController) { _tagHistoryController.abort(); _tagHistoryController = null; }
   var horseName = pendingHorse, notes = document.getElementById('tag-notes').value.trim();
   var btn = document.getElementById('tag-modal-save');
   var origLabel = btn.innerHTML;
   btn.disabled = true; btn.innerHTML = 'Saving...';
   var errEl = document.getElementById('tag-modal-error');
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
-  fetch('/api/tag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ horse_name: horseName, notes: notes }) })
+  fetchWithTimeout('/api/tag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ horse_name: horseName, notes: notes }) }, 15000)
     .then(function(resp) {
       if (!resp.ok) throw new Error('Server returned ' + resp.status);
       return resp.json();
     })
     .then(function() { taggedMap[horseName.toLowerCase()] = notes; refreshTagButtons(horseName); closeTagModal(); })
     .catch(function(err) {
-      showTagModalError('Could not save — ' + (err && err.message ? err.message : 'connection problem') + '. Please try again.');
+      var msg = (err && err.name === 'AbortError') ? 'timed out after 15s — the server may be busy' : (err && err.message ? err.message : 'connection problem');
+      showTagModalError('Could not save — ' + msg + '. Please try again.');
       btn.disabled = false; btn.innerHTML = origLabel;
     });
 }
 
 function removeTag() {
   if (!pendingHorse) return;
+  if (_tagHistoryController) { _tagHistoryController.abort(); _tagHistoryController = null; }
   var horseName = pendingHorse;
   var btn = document.getElementById('tag-modal-remove');
   var origLabel = btn.innerHTML;
   btn.disabled = true; btn.innerHTML = 'Removing...';
   var errEl = document.getElementById('tag-modal-error');
   if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
-  fetch('/api/untag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ horse_name: horseName }) })
+  fetchWithTimeout('/api/untag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ horse_name: horseName }) }, 15000)
     .then(function(resp) {
       if (!resp.ok) throw new Error('Server returned ' + resp.status);
       return resp.json();
@@ -938,7 +963,11 @@ function removeTag() {
     });
 }
 
-function closeTagModal() { document.getElementById('tag-modal').classList.remove('open'); pendingHorse = null; }
+function closeTagModal() {
+  if (_tagHistoryController) { _tagHistoryController.abort(); _tagHistoryController = null; }
+  document.getElementById('tag-modal').classList.remove('open');
+  pendingHorse = null;
+}
 
 function refreshTagButtons(horseName) {
   var key      = horseName.toLowerCase();
