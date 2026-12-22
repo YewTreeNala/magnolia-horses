@@ -920,9 +920,14 @@ function fetchWithTimeout(url, opts, ms) {
 
 function saveTag() {
   if (!pendingHorse) return;
-  // Stop the (read-only, purely informational) form-history fetch right
-  // away so it can't sit in the queue ahead of this save on a request.
+  // Stop everything else that could be competing for a server thread -
+  // the (read-only, purely informational) form-history fetch, and any
+  // Betfair odds lookups still running in the background - so the save
+  // itself is never left waiting behind them.
   if (_tagHistoryController) { _tagHistoryController.abort(); _tagHistoryController = null; }
+  if (_bfOddsController) { _bfOddsController.abort(); _bfOddsController = null; }
+  if (_bfOddsTimer) { clearTimeout(_bfOddsTimer); _bfOddsTimer = null; }
+  _bfOddsGeneration++;
   var horseName = pendingHorse, notes = document.getElementById('tag-notes').value.trim();
   var btn = document.getElementById('tag-modal-save');
   var origLabel = btn.innerHTML;
@@ -945,6 +950,9 @@ function saveTag() {
 function removeTag() {
   if (!pendingHorse) return;
   if (_tagHistoryController) { _tagHistoryController.abort(); _tagHistoryController = null; }
+  if (_bfOddsController) { _bfOddsController.abort(); _bfOddsController = null; }
+  if (_bfOddsTimer) { clearTimeout(_bfOddsTimer); _bfOddsTimer = null; }
+  _bfOddsGeneration++;
   var horseName = pendingHorse;
   var btn = document.getElementById('tag-modal-remove');
   var origLabel = btn.innerHTML;
@@ -2620,13 +2628,23 @@ function renderHistoryResults(data){ try {
 } catch(err){ showSearchError(err); } }
 // ── Lazy Betfair odds loader ──────────────────────────────────────────────
 var _bfOddsTimer = null;
+var _bfOddsController = null;  // aborts in-flight odds fetches from a superseded render
+var _bfOddsGeneration = 0;     // guards callbacks from a superseded render that already landed
 
 function scheduleBetfairOdds() {
-  if(_bfOddsTimer) clearTimeout(_bfOddsTimer);
+  // Any reload - a new search, a day switch, a tag save that re-renders,
+  // anything - supersedes whatever odds fetches were still running for
+  // the previous render. Those cells no longer exist, so cancel them
+  // outright rather than let them keep occupying server threads, then
+  // wait for the new page to settle before starting fresh.
+  if (_bfOddsTimer) { clearTimeout(_bfOddsTimer); _bfOddsTimer = null; }
+  if (_bfOddsController) { _bfOddsController.abort(); _bfOddsController = null; }
+  _bfOddsGeneration++;
   _bfOddsTimer = setTimeout(loadBetfairOdds, 800);
 }
 
 function loadBetfairOdds() {
+  var myGeneration = _bfOddsGeneration;
   var now = new Date();
   var todayStr = now.toISOString().slice(0,10);
   var cells = Array.from(document.querySelectorAll('td[data-bf-horse]'));
@@ -2634,6 +2652,8 @@ function loadBetfairOdds() {
     return cell.getAttribute('data-bf-date') === todayStr && !cell.getAttribute('data-bf-loaded');
   });
   if(!cells.length) return;
+  _bfOddsController = new AbortController();
+  var signal = _bfOddsController.signal;
 
   // Bounded concurrency. Each betfair-link lookup can take up to 8s (it
   // calls out to the VPS Betfair proxy), and the server only has a limited
@@ -2648,6 +2668,7 @@ function loadBetfairOdds() {
   var idx = 0;
 
   function next() {
+    if (myGeneration !== _bfOddsGeneration) return; // superseded by a reload
     if (idx >= cells.length) return;
     var cell = cells[idx++];
     cell.setAttribute('data-bf-loaded', '1');
@@ -2658,9 +2679,10 @@ function loadBetfairOdds() {
     fetch('/api/betfair-link?horse=' + encodeURIComponent(horse) +
           '&course=' + encodeURIComponent(course) +
           '&time=' + encodeURIComponent(time) +
-          '&date=' + encodeURIComponent(date))
+          '&date=' + encodeURIComponent(date), { signal: signal })
       .then(function(r) { return r.json(); })
       .then(function(d) {
+        if (myGeneration !== _bfOddsGeneration) return; // superseded by a reload
         var span = cell.querySelector('.bf-odds');
         if(!span) return;
         if(d.best_back_price) {
