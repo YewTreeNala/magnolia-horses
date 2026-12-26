@@ -137,6 +137,21 @@
     .search-match-badge { font-size: 10px; padding: 1px 6px; border-radius: 20px; background: var(--blue-bg); color: var(--blue); border: 0.5px solid rgba(24,95,165,0.25); white-space: nowrap; font-weight: 500; }
     .tof-badge { font-size: 10px; padding: 2px 8px; border-radius: 20px; background: linear-gradient(135deg, #b8860b, #d4a017); color: #fff; border: 0.5px solid #a07800; white-space: nowrap; font-weight: 700; letter-spacing: 0.02em; box-shadow: 0 1px 4px rgba(180,130,0,0.35); }
 
+    /* Category filter bar - lets a user viewing their saved-search matches
+       (either from the "Run all saved searches" button, or landing from a
+       category link in the daily email) switch between "All", "Favourites"
+       and each individual saved search without a server round-trip: see
+       showSavedSearchResults()/filterDatasetByCategory() below. */
+    .category-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 0.75rem; }
+    .category-pill { font-size: 12px; font-weight: 500; padding: 5px 12px; border-radius: 20px; background: var(--surface); color: var(--text2); border: 0.5px solid var(--border2); cursor: pointer; white-space: nowrap; transition: background 0.15s, color 0.15s, border-color 0.15s; }
+    .category-pill:hover { background: var(--brand-light); color: var(--brand); }
+    .category-pill.active { background: var(--brand); color: #fff; border-color: var(--brand); }
+
+    /* Marks a Betfair price as the one baked in at 8am rather than a live
+       one - removed automatically once loadBetfairOdds() replaces the cell
+       with a current price (see the cached_bf_url branch in buildRaceBlock). */
+    .bf-stale-tag { font-size: 8px; font-weight: 600; color: var(--text3); vertical-align: super; margin-left: 3px; letter-spacing: 0.02em; cursor: help; }
+
     .spotlight-wrap { position: relative; display: inline-flex; }
     .spotlight-btn { background: none; border: none; cursor: pointer; padding: 2px 4px; font-size: 11px; line-height: 1; border-radius: 3px; color: var(--text3); display: inline-flex; align-items: center; gap: 2px; }
     .spotlight-btn:hover { background: var(--brand-light); color: var(--brand); }
@@ -548,8 +563,11 @@ function loadForDay(day){
   }).then(function(){
     if (savedSearches.length > 0) {
       if(area) area.innerHTML = horseLoadingHtml(day==='tomorrow' ? 'Running saved searches for tomorrow\u2026' : 'Running saved searches\u2026');
-      return fetch('/api/run-all-searches?day=' + day).then(function(r){ return r.json(); })
-        .then(function(data){ cacheRunners(data); renderResults(data); populateMeetingDropdown(data); });
+      var dayFetchUrl = _cameFromEmailLink
+        ? '/api/email-snapshot?day=' + day
+        : '/api/run-all-searches?day=' + day;
+      return fetch(dayFetchUrl).then(function(r){ return r.json(); })
+        .then(function(data){ showSavedSearchResults(data); });
     }
     return runSearch();
   }).catch(function(err){ showSearchError(err); })
@@ -1211,6 +1229,29 @@ function buildRaceBlock(race, meetingLabel, meetingNameOverride) {
       var pCls = pNum === 1 ? 'pos-1' : pNum === 2 ? 'pos-2' : pNum === 3 ? 'pos-3' : '';
       var spStr = r.sp ? ' <span style="font-size:10px;font-weight:400;opacity:0.85">@ ' + escHtml(r.sp) + '</span>' : '';
       posCell = '<td class="pos-cell ' + pCls + '">' + escHtml(ordinal(pos)) + spStr + '</td>';
+    } else if (Object.prototype.hasOwnProperty.call(r, 'cached_bf_url')) {
+      // Pre-baked at email time (see _attach_betfair_to_snapshot in
+      // email_service.py / /api/email-snapshot in app.py) - shows that
+      // price immediately so the page paints instantly, but deliberately
+      // does NOT set data-bf-loaded: an 8am price isn't stable through the
+      // day, so this cell stays eligible for loadBetfairOdds()'s normal
+      // background refresh (triggered by scheduleBetfairOdds() at the end
+      // of renderResults(), same as any other cell) and gets overwritten
+      // the moment a live price comes back.
+      var cachedLabel = r.cached_bf_price ? decToFrac(r.cached_bf_price) : 'odds \u2197';
+      var cachedStyle = r.cached_bf_price
+        ? 'color:var(--brand);text-decoration:none;font-weight:600;font-size:13px'
+        : 'color:var(--text3);text-decoration:none;font-size:12px';
+      // Tagged "8am" so it's visually obvious this hasn't been refreshed
+      // yet. It lives INSIDE the .bf-odds span, so loadBetfairOdds()'s own
+      // success handler (which replaces that span's whole contents with
+      // the live price) removes the tag automatically the moment a fresh
+      // price lands - no extra code needed there.
+      var staleTag = '<span class="bf-stale-tag" title="Price from this morning\u2019s email \u2014 refreshing\u2026">8am</span>';
+      var cachedSpan = (r.cached_bf_url
+        ? ('<a href="' + escHtml(r.cached_bf_url) + '" target="_blank" rel="noopener" style="' + cachedStyle + '">' + escHtml(cachedLabel) + '</a>')
+        : '') + staleTag;
+      posCell = '<td class="pos-cell" data-bf-horse="' + escHtml(r.name||'') + '" data-bf-course="' + escHtml(r._meeting||'') + '" data-bf-time="' + escHtml(r._time||'') + '" data-bf-date="' + escHtml(r._date||'') + '"><span class="bf-odds" style="font-size:13px">' + cachedSpan + '</span></td>';
     } else {
       posCell = '<td class="pos-cell" data-bf-horse="' + escHtml(r.name||'') + '" data-bf-course="' + escHtml(r._meeting||'') + '" data-bf-time="' + escHtml(r._time||'') + '" data-bf-date="' + escHtml(r._date||'') + '"><span class="bf-odds" style="font-size:13px"></span></td>';
     }
@@ -1377,6 +1418,102 @@ function cacheRunners(data) {
         allRunnersCache[runner.name.toLowerCase()] = runner;
       }
 }
+
+// ── Saved-search category filter ─────────────────────────────────────────────
+// run-all-searches already returns, per runner, a match_reason string like
+// "Favourite & Search: Draw bias" (built server-side in app.py / email_service.py).
+// These helpers group by that same string so "All / Favourites / <search name>"
+// pills can filter the already-fetched dataset client-side - no extra request,
+// which is what keeps a saved-search link from the email quick to land on.
+var _savedSearchDataset = null;   // raw (unfiltered) run-all-searches data
+var _activeCategory     = 'all';  // 'all' | 'favourites' | 'Search: <name>'
+var _cameFromEmailLink  = false;  // set in startup() below when ?saved= is present
+
+function categoryKeyFromReasonToken(token) {
+  token = token.trim();
+  return token === 'Favourite' ? 'favourites' : token;
+}
+
+function categoryLabel(key) {
+  if (key === 'all') return 'All';
+  if (key === 'favourites') return 'Favourites';
+  return key.indexOf('Search: ') === 0 ? key.slice(8) : key;
+}
+
+function collectCategories(data) {
+  var counts = {}, order = [], total = 0;
+  for (var i = 0; i < data.length; i++)
+    for (var j = 0; j < data[i].races.length; j++)
+      for (var k = 0; k < data[i].races[j].runners.length; k++) {
+        var mr = data[i].races[j].runners[k].match_reason;
+        if (!mr) continue;
+        total++;
+        var toks = mr.split(' & ');
+        for (var t = 0; t < toks.length; t++) {
+          var key = categoryKeyFromReasonToken(toks[t]);
+          if (!(key in counts)) { counts[key] = 0; order.push(key); }
+          counts[key]++;
+        }
+      }
+  order.sort(function(a, b) { return categoryLabel(a).localeCompare(categoryLabel(b)); });
+  return { counts: counts, order: order, total: total };
+}
+
+function filterDatasetByCategory(data, category) {
+  if (category === 'all') return data;
+  var out = [];
+  for (var i = 0; i < data.length; i++) {
+    var races = [];
+    for (var j = 0; j < data[i].races.length; j++) {
+      var runners = data[i].races[j].runners.filter(function(r) {
+        if (!r.match_reason) return false;
+        var toks = r.match_reason.split(' & ');
+        for (var t = 0; t < toks.length; t++) if (categoryKeyFromReasonToken(toks[t]) === category) return true;
+        return false;
+      });
+      if (runners.length) { var rc = {}; for (var kk in data[i].races[j]) rc[kk] = data[i].races[j][kk]; rc.runners = runners; races.push(rc); }
+    }
+    if (races.length) { var mc = {}; for (var kk2 in data[i]) mc[kk2] = data[i][kk2]; mc.races = races; out.push(mc); }
+  }
+  return out;
+}
+
+function renderCategoryBar(data) {
+  var existing = document.getElementById('category-filter-bar');
+  var cats = collectCategories(data);
+  // Nothing to split by (every match is in the same single category) - no bar needed.
+  if (cats.order.length <= 1) { if (existing) existing.remove(); return; }
+  if (_activeCategory !== 'all' && cats.counts[_activeCategory] === undefined) _activeCategory = 'all';
+  var html = '<div class="category-filter-bar" id="category-filter-bar">'
+    + '<button type="button" class="category-pill' + (_activeCategory === 'all' ? ' active' : '') + '" data-cat="all">All (' + cats.total + ')</button>';
+  for (var c = 0; c < cats.order.length; c++) {
+    var key = cats.order[c];
+    html += '<button type="button" class="category-pill' + (_activeCategory === key ? ' active' : '') + '" data-cat="' + escHtml(key) + '">'
+      + escHtml(categoryLabel(key)) + ' (' + cats.counts[key] + ')</button>';
+  }
+  html += '</div>';
+  if (existing) existing.outerHTML = html;
+  else document.getElementById('results-area').insertAdjacentHTML('beforebegin', html);
+}
+
+// Entry point for all "run all saved searches" call sites: stores the raw
+// dataset, draws/updates the category bar, and renders only the currently
+// selected category (defaulting to 'all', or whatever came in via ?saved=).
+function showSavedSearchResults(data) {
+  _savedSearchDataset = data;
+  cacheRunners(data);
+  renderCategoryBar(data);
+  renderResults(filterDatasetByCategory(data, _activeCategory));
+  populateMeetingDropdown(data);
+}
+
+document.addEventListener('click', function(e) {
+  var btn = e.target.closest('.category-pill');
+  if (!btn || !_savedSearchDataset) return;
+  _activeCategory = btn.getAttribute('data-cat');
+  renderCategoryBar(_savedSearchDataset);
+  renderResults(filterDatasetByCategory(_savedSearchDataset, _activeCategory));
+});
 
 // ── Run search ────────────────────────────────────────────────────────────────
 function runSearch() {
@@ -1579,7 +1716,7 @@ if (runAllBtn) {
     window._allRaceData = null; runAllBtn.textContent = 'Running...'; runAllBtn.disabled = true;
     document.getElementById('spinner').classList.add('active');
     fetch('/api/run-all-searches?day=' + currentDay).then(function(r) { return r.json(); })
-      .then(function(data) { cacheRunners(data); renderResults(data); populateMeetingDropdown(data); })
+      .then(function(data) { showSavedSearchResults(data); })
       .catch(function() { document.getElementById('results-area').innerHTML = '<div class="empty-state"><div>Could not run searches.</div></div>'; })
       .finally(function() { runAllBtn.innerHTML = '&#9654; Run all saved searches'; runAllBtn.disabled = false; document.getElementById('spinner').classList.remove('active'); });
   });
@@ -1638,6 +1775,11 @@ function checkEditSearchParam() {
 (function startup() {
   var params = new URLSearchParams(window.location.search);
   var deepLinked = params.get('race') || params.get('edit');
+  // A category link clicked from the daily email, e.g. /?saved=favourites
+  // or /?saved=Search%3A%20Draw%20bias - pre-selects that pill once the
+  // saved-search data has loaded (see showSavedSearchResults() above).
+  var savedParam = params.get('saved');
+  if (savedParam) { _activeCategory = savedParam; _cameFromEmailLink = true; }
 
   // Load saved searches and tags immediately - don't wait for slow loadOptions
   Promise.all([
@@ -1654,16 +1796,20 @@ function checkEditSearchParam() {
       document.getElementById('spinner').classList.add('active');
       var area = document.getElementById('results-area');
       if(area) area.innerHTML = horseLoadingHtml('Running saved searches…');
-      fetch('/api/run-all-searches?day=' + currentDay)
+      // A category link from the email (?saved=...) uses the pre-computed
+      // snapshot taken when that email was built - instant, odds baked in -
+      // rather than the live, un-cached search every other visit runs.
+      var fetchUrl = _cameFromEmailLink
+        ? '/api/email-snapshot?day=' + currentDay
+        : '/api/run-all-searches?day=' + currentDay;
+      fetch(fetchUrl)
         .then(function(r) {
           if (!r.ok) { throw new Error('Server returned ' + r.status); }
           return r.json();
         })
         .then(function(data) {
           document.getElementById('spinner').classList.remove('active');
-          cacheRunners(data);
-          renderResults(data);
-          populateMeetingDropdown(data);
+          showSavedSearchResults(data);
         })
         .catch(function(err) {
           // A real failure here (as opposed to simply having no saved

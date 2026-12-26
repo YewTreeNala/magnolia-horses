@@ -6,7 +6,7 @@ from sqlalchemy.orm import contains_eager
 from werkzeug.exceptions import HTTPException
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
-from models import db, User, TaggedHorse, SavedSearch, EmailLog, Meeting, Race, Runner, RunnerHistory, ColourOverride, SyncLog, HorseProfile, HorseRun, HorseRunField, Tipster, Tip, TipResult, MT5Event, ControlMessage, ControlCommand, ControlFile, AIReview, AITaughtRule
+from models import db, User, TaggedHorse, SavedSearch, EmailLog, EmailSnapshot, Meeting, Race, Runner, RunnerHistory, ColourOverride, SyncLog, HorseProfile, HorseRun, HorseRunField, Tipster, Tip, TipResult, MT5Event, ControlMessage, ControlCommand, ControlFile, AIReview, AITaughtRule
 from sync import sync_todays_races, sync_tomorrows_races, sync_horse_history, backfill_horse_history, archive_to_runner_history, update_horse_ids_from_runners
 from email_service import send_morning_alerts
 from betfair_lookup import get_betfair_market_url
@@ -1347,6 +1347,40 @@ def run_all_searches():
                 rid = next((r.id for r in matched if r.horse_name == runner['name']), None)
                 runner['match_reason'] = ' & '.join(dict.fromkeys(match_reasons.get(rid, []))) if rid else ''
     return jsonify(result)
+
+
+@app.route('/api/email-snapshot')
+@login_required
+def email_snapshot():
+    """
+    Instant version of /api/run-all-searches for a category link clicked
+    from the daily email: serves the pre-computed snapshot stored when
+    that email was built (see store_snapshot() in email_service.py),
+    with Betfair prices already baked in, instead of re-running the live
+    DB query and live per-horse Betfair lookups the ordinary page load
+    does. Falls back to computing (and caching) it live if no snapshot
+    exists yet for the requested day — e.g. the page was opened before
+    today's email ran, or on a day with no email at all.
+    """
+    day, target_date = _resolve_day()
+    snap = EmailSnapshot.query.filter_by(user_id=current_user.id, date=target_date).first()
+    if snap:
+        try:
+            return jsonify(json.loads(snap.data))
+        except Exception:
+            pass  # stored JSON somehow corrupt - fall through and recompute live
+
+    from email_service import _build_snapshot_for_user, store_snapshot
+    all_runners = (db.session.query(Runner)
+                   .join(Race).join(Meeting)
+                   .options(contains_eager(Runner.race).contains_eager(Race.meeting))
+                   .filter(Meeting.date == target_date).all())
+    payload = _build_snapshot_for_user(current_user, all_runners, race_date=datetime.strptime(target_date, '%Y-%m-%d').date())
+    try:
+        store_snapshot(current_user.id, target_date, payload)
+    except Exception as e:
+        print(f'[email-snapshot] Failed to cache live-computed snapshot: {e}')
+    return jsonify(payload)
 
 
 @app.route('/api/sync', methods=['POST'])

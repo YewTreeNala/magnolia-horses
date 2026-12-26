@@ -128,6 +128,69 @@ def _odds_cell(r, meeting_name, race_date=None):
     )
 
 
+def _canonical_category(reason_token):
+    """
+    Collapse a single ' & '-split reason token to the stable key used for
+    grouping. 'Favourite' stays as-is; 'Search: ToF · Nov-25' collapses to
+    'Search: ToF' because _tof_tip_date_suffix() appends a per-horse tip
+    month to the label, which would otherwise split one saved search into
+    a different "category" for every month it's tipped in.
+    """
+    token = reason_token.strip()
+    if token.startswith('Search: '):
+        return token.split(' \u00b7 ')[0]
+    return token
+
+
+def _category_url_param(category):
+    """favourites -> 'favourites'; 'Search: Draw bias' -> itself (url-quoted by the caller)."""
+    return 'favourites' if category == 'Favourite' else category
+
+
+def _category_buttons(combined, site_url):
+    """
+    One button per category that has a match today ('All' plus one per
+    saved search/Favourite), each linking to the lightweight, pre-filtered
+    view of magnoliahorses.com for that category - see showSavedSearchResults()
+    in templates/index.html. Returns '' if there's only one category (nothing
+    to usefully split "All" from).
+    """
+    import urllib.parse
+    counts = {}
+    order  = []
+    for r in combined:
+        for tok in (r['reason'] or '').split(' & '):
+            key = _canonical_category(tok)
+            if key not in counts:
+                counts[key] = 0
+                order.append(key)
+            counts[key] += 1
+    if len(order) <= 1:
+        return ''
+    order.sort(key=lambda k: (k != 'Favourite', k))
+
+    def _btn(label, href, active=False):
+        bg, col = ('#8b3a3a', '#fff') if active else ('#f5ece8', '#8b3a3a')
+        return (
+            '<a href="' + href + '" style="display:inline-block;margin:0 6px 6px 0;'
+            'background:' + bg + ';color:' + col + ';font-size:12px;font-weight:600;'
+            'padding:6px 14px;border-radius:20px;text-decoration:none;white-space:nowrap">'
+            + label + '</a>'
+        )
+
+    total = len(combined)
+    # All category links (including "All" itself) carry ?saved= so every one
+    # of them loads the instant, pre-computed snapshot (see /api/email-snapshot
+    # in app.py) rather than the live, un-cached search.
+    buttons = _btn('All (' + str(total) + ')', site_url + '/?saved=all', active=True)
+    for key in order:
+        label = 'Favourites' if key == 'Favourite' else key[len('Search: '):]
+        href  = site_url + '/?saved=' + urllib.parse.quote(_category_url_param(key))
+        buttons += _btn(label + ' (' + str(counts[key]) + ')', href)
+
+    return '<div style="margin:0 0 18px;">' + buttons + '</div>'
+
+
 def build_combined_email(user_name, runners):
     from datetime import date as _date
     _today    = _date.today()
@@ -237,6 +300,7 @@ def build_combined_email(user_name, runners):
         '<p style="color:#2a1f14;font-size:15px;margin:0 0 6px;">Good morning ' + user_name + ',</p>'
         '<p style="color:#6b5a48;font-size:14px;margin:0 0 20px;">'
         'Here ' + here_are + ' your ' + n_label + ' to follow today, grouped by meeting.</p>'
+        + _category_buttons(runners, SITE_URL)
         + meeting_blocks + legend +
         '<div style="margin-top:24px;">'
         '<a href="' + SITE_URL + '" style="background:#8b3a3a;color:#fff;padding:10px 20px;'
@@ -313,7 +377,14 @@ def _tof_tip_date_suffix(horse_name):
     return ''
 
 
-def _build_combined_for_user(user, all_runners):
+def _match_runners_for_user(user, all_runners):
+    """
+    Shared matching core for both the email body (_build_combined_for_user)
+    and the website snapshot (_build_snapshot_for_user) - one matching pass
+    feeds both presentations, so a runner in the email is always exactly
+    the runner you see when you click through to the site.
+    Returns {runner.id: {'runner': Runner, 'reasons': [str, ...]}}.
+    """
     import json
     runner_reasons = {}
     # Deduplicate runners by horse_name+meeting+time
@@ -349,6 +420,11 @@ def _build_combined_for_user(user, all_runners):
                     label += _tof_tip_date_suffix(r.horse_name)
                 runner_reasons[r.id]['reasons'].append(label)
 
+    return runner_reasons
+
+
+def _build_combined_for_user(user, all_runners):
+    runner_reasons = _match_runners_for_user(user, all_runners)
     if not runner_reasons:
         return []
 
@@ -370,28 +446,20 @@ def _build_combined_for_user(user, all_runners):
     return combined
 
 
-def _attach_betfair_prices(combined):
+def _fetch_betfair_price_map(race_keys, race_date):
     """
-    Fetch Betfair prices for each unique race in `combined` and attach
-    best back prices to the runner dicts in-place.
-    Uses get_race_prices (one call per race, covering the full field).
-    Silently skips on any error — Betfair availability is optional.
+    race_keys: iterable of (meeting_name, time_str) pairs needing prices.
+    Returns {(meeting, time_str): {horse_name_lower: best_back_price}}.
+    One get_race_prices call per unique race, not per horse — shared by
+    both the email body (_attach_betfair_prices) and the website snapshot
+    (_attach_betfair_to_snapshot). Silently skips any race where the
+    lookup fails — Betfair availability is optional.
     """
     from betfair_lookup import get_race_prices
-    from datetime import date
-
-    today = date.today()
-    # Collect unique (meeting, time) pairs
-    seen = set()
-    for r in combined:
-        seen.add((r['meeting'], r['time']))
-
-    # Fetch prices per race; build a lookup {(meeting, time) -> {horse_lower -> price}}
-    # Proxy returns {"runners": [{"runner_name": "...", "best_back_price": 4.5}, ...]}
     price_map = {}
-    for (meeting, time_str) in seen:
+    for (meeting, time_str) in set(race_keys):
         try:
-            data = get_race_prices(meeting, time_str, today)
+            data = get_race_prices(meeting, time_str, race_date)
             if data and isinstance(data, dict):
                 runners_list = data.get('runners') or []
                 price_map[(meeting, time_str)] = {
@@ -401,13 +469,116 @@ def _attach_betfair_prices(combined):
                 }
         except Exception as e:
             print(f'[Email] Betfair prices failed for {meeting} {time_str}: {e}')
+    return price_map
 
-    # Attach to runner dicts
+
+def _attach_betfair_prices(combined):
+    """
+    Fetch Betfair prices for each unique race in `combined` and attach
+    best back prices to the runner dicts in-place.
+    Uses get_race_prices (one call per race, covering the full field).
+    Silently skips on any error — Betfair availability is optional.
+    """
+    from datetime import date
+    today = date.today()
+    price_map = _fetch_betfair_price_map(((r['meeting'], r['time']) for r in combined), today)
     for r in combined:
         key = (r['meeting'], r['time'])
         if key in price_map:
             horse_lower = (r['horse_name'] or '').lower()
             r['betfair_price'] = price_map[key].get(horse_lower)
+
+
+def _attach_betfair_to_snapshot(nested_data, race_date=None):
+    """
+    Same batched per-race Betfair lookup as _attach_betfair_prices, but
+    writes into the nested meeting->race->runner structure the website
+    uses (same shape /api/run-all-searches returns), under
+    cached_bf_price/cached_bf_url — so the runner card can show a price
+    immediately with no live per-horse fetch at all (see the posCell
+    branch in templates/index.html / loadBetfairOdds()).
+    """
+    from datetime import date as _date
+    race_date = race_date or _date.today()
+    race_keys = []
+    for meeting in nested_data:
+        for race in meeting.get('races', []):
+            race_keys.append((meeting['meeting'], race['time']))
+    price_map = _fetch_betfair_price_map(race_keys, race_date)
+
+    for meeting in nested_data:
+        for race in meeting.get('races', []):
+            key    = (meeting['meeting'], race['time'])
+            prices = price_map.get(key, {})
+            oc_url = _oddschecker_link(meeting['meeting'], race['time'], race_date)
+            for runner in race.get('runners', []):
+                horse_lower = (runner.get('name') or '').lower()
+                runner['cached_bf_price'] = prices.get(horse_lower)
+                runner['cached_bf_url']   = oc_url
+
+
+def _build_snapshot_for_user(user, all_runners, race_date=None):
+    """
+    Full nested (meeting -> race -> runners) payload for the website,
+    same shape /api/run-all-searches returns, with match_reason and a
+    cached Betfair price/link baked in per runner. Computed once — at
+    email time, or on first live visit if no snapshot exists yet (see
+    /api/email-snapshot in app.py) — and stored via store_snapshot(),
+    so a category link clicked from the email loads instantly instead
+    of re-running the live DB query and per-horse Betfair lookups.
+    """
+    from app import sort_by_meeting
+
+    runner_reasons = _match_runners_for_user(user, all_runners)
+    if not runner_reasons:
+        return []
+
+    matched    = [e['runner'] for e in runner_reasons.values()]
+    tagged_map = {t.horse_name.lower(): t.notes or '' for t in user.tagged}
+    result     = sort_by_meeting(matched, tagged_map)
+
+    for meeting in result:
+        for race in meeting.get('races', []):
+            for runner in race.get('runners', []):
+                rid = next((r.id for r in matched if r.horse_name == runner['name']), None)
+                runner['match_reason'] = ' & '.join(dict.fromkeys(runner_reasons[rid]['reasons'])) if rid is not None else ''
+
+    _attach_betfair_to_snapshot(result, race_date)
+    return result
+
+
+def store_snapshot(user_id, date_str, payload):
+    """
+    Upsert `payload` (JSON-serializable) as that user's website snapshot
+    for date_str. Tolerates a concurrent insert for the same (user, date):
+    both gunicorn workers can end up running the morning-alert job at once
+    (the APScheduler duplicate-worker issue noted in learnings), so two
+    inserts can race against the same unique (user_id, date) row — the
+    loser falls back to an update rather than surfacing an error.
+    """
+    import json as _json
+    from models import db, EmailSnapshot
+    from datetime import datetime as _dt
+
+    data_str = _json.dumps(payload)
+    stamp    = _dt.now().strftime('%Y-%m-%d %H:%M:%S')
+    existing = EmailSnapshot.query.filter_by(user_id=user_id, date=date_str).first()
+    if existing:
+        existing.data       = data_str
+        existing.created_at = stamp
+        db.session.commit()
+        return
+
+    db.session.add(EmailSnapshot(user_id=user_id, date=date_str, data=data_str, created_at=stamp))
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        existing = EmailSnapshot.query.filter_by(user_id=user_id, date=date_str).first()
+        if existing:
+            existing.data       = data_str
+            existing.created_at = stamp
+            db.session.commit()
 
 
 def send_morning_alerts(app):
@@ -425,6 +596,15 @@ def send_morning_alerts(app):
             if not combined:
                 continue
             _attach_betfair_prices(combined)
+            try:
+                snapshot = _build_snapshot_for_user(user, all_runners, race_date=date.today())
+                store_snapshot(user.id, today, snapshot)
+            except Exception as e:
+                # The email itself is the primary deliverable - a snapshot
+                # failure just means the first click-through that day falls
+                # back to a live computation (see /api/email-snapshot) rather
+                # than loading instantly. Never let it block the email.
+                print(f'[Alerts] Snapshot build failed for user {user.id}: {e}')
             n       = len(combined)
             subject = ('Magnolia Horses: ' + str(n) + ' runner' +
                        ('s' if n != 1 else '') + ' to follow today')
@@ -459,6 +639,11 @@ def send_morning_alerts_for_user(user_id, app):
             }
 
         _attach_betfair_prices(combined)
+        try:
+            snapshot = _build_snapshot_for_user(user, all_runners, race_date=date.today())
+            store_snapshot(user.id, today, snapshot)
+        except Exception as e:
+            print(f'[Alerts] Snapshot build failed for user {user.id}: {e}')
         n       = len(combined)
         subject = ('[Test] Magnolia Horses: ' + str(n) + ' runner' +
                    ('s' if n != 1 else '') + ' to follow today')

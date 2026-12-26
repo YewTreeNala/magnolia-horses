@@ -288,6 +288,25 @@ class EmailLog(db.Model):
     user      = db.relationship('User', backref=db.backref('email_logs', lazy=True))
 
 
+class EmailSnapshot(db.Model):
+    """
+    The exact runner data (favourites/saved-search matches, full race-card
+    detail, Betfair prices baked in) computed once when a user's morning
+    alert email is built. A category link clicked from that email loads
+    this instead of re-running the live matching + Betfair lookups, so it
+    opens instantly regardless of server load. One row per user per day -
+    re-sending/test-sending an email overwrites the existing row for that
+    date rather than creating a duplicate.
+    """
+    id         = db.Column(db.Integer, primary_key=True)
+    user_id    = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    date       = db.Column(db.String(10), nullable=False)  # 'YYYY-MM-DD'
+    data       = db.Column(db.Text, nullable=False)        # JSON: same shape as /api/run-all-searches
+    created_at = db.Column(db.String(30))
+    user       = db.relationship('User', backref=db.backref('email_snapshots', lazy=True))
+    __table_args__ = (db.UniqueConstraint('user_id', 'date'),)
+
+
 class SyncLog(db.Model):
     id         = db.Column(db.Integer, primary_key=True)
     created_at = db.Column(db.String(30))
