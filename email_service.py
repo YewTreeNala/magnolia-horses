@@ -472,24 +472,35 @@ def _fetch_betfair_price_map(race_keys, race_date):
     return price_map
 
 
-def _attach_betfair_prices(combined):
+def _attach_betfair_prices(combined, price_map=None):
     """
     Fetch Betfair prices for each unique race in `combined` and attach
     best back prices to the runner dicts in-place.
     Uses get_race_prices (one call per race, covering the full field).
     Silently skips on any error — Betfair availability is optional.
+
+    Pass an already-fetched `price_map` (from a prior call, here or on
+    _attach_betfair_to_snapshot) to skip fetching again — send_morning_alerts*
+    builds both the email and the website snapshot from the same races, so
+    without this they'd each make their own live Betfair call per race,
+    silently doubling every external round-trip (and the ~7s-per-race worst
+    case right along with it).
+
+    Returns the price_map used, so a caller building both can reuse it.
     """
     from datetime import date
     today = date.today()
-    price_map = _fetch_betfair_price_map(((r['meeting'], r['time']) for r in combined), today)
+    if price_map is None:
+        price_map = _fetch_betfair_price_map(((r['meeting'], r['time']) for r in combined), today)
     for r in combined:
         key = (r['meeting'], r['time'])
         if key in price_map:
             horse_lower = (r['horse_name'] or '').lower()
             r['betfair_price'] = price_map[key].get(horse_lower)
+    return price_map
 
 
-def _attach_betfair_to_snapshot(nested_data, race_date=None):
+def _attach_betfair_to_snapshot(nested_data, race_date=None, price_map=None):
     """
     Same batched per-race Betfair lookup as _attach_betfair_prices, but
     writes into the nested meeting->race->runner structure the website
@@ -497,14 +508,18 @@ def _attach_betfair_to_snapshot(nested_data, race_date=None):
     cached_bf_price/cached_bf_url — so the runner card can show a price
     immediately with no live per-horse fetch at all (see the posCell
     branch in templates/index.html / loadBetfairOdds()).
+
+    Pass an already-fetched `price_map` to skip fetching again — see
+    _attach_betfair_prices for why that matters.
     """
     from datetime import date as _date
     race_date = race_date or _date.today()
-    race_keys = []
-    for meeting in nested_data:
-        for race in meeting.get('races', []):
-            race_keys.append((meeting['meeting'], race['time']))
-    price_map = _fetch_betfair_price_map(race_keys, race_date)
+    if price_map is None:
+        race_keys = []
+        for meeting in nested_data:
+            for race in meeting.get('races', []):
+                race_keys.append((meeting['meeting'], race['time']))
+        price_map = _fetch_betfair_price_map(race_keys, race_date)
 
     for meeting in nested_data:
         for race in meeting.get('races', []):
@@ -517,7 +532,7 @@ def _attach_betfair_to_snapshot(nested_data, race_date=None):
                 runner['cached_bf_url']   = oc_url
 
 
-def _build_snapshot_for_user(user, all_runners, race_date=None):
+def _build_snapshot_for_user(user, all_runners, race_date=None, price_map=None):
     """
     Full nested (meeting -> race -> runners) payload for the website,
     same shape /api/run-all-searches returns, with match_reason and a
@@ -526,6 +541,10 @@ def _build_snapshot_for_user(user, all_runners, race_date=None):
     /api/email-snapshot in app.py) — and stored via store_snapshot(),
     so a category link clicked from the email loads instantly instead
     of re-running the live DB query and per-horse Betfair lookups.
+
+    Pass `price_map` (from _attach_betfair_prices on the same user's
+    `combined` list) to avoid a second, redundant round of live Betfair
+    calls for races already looked up for the email body.
     """
     from app import sort_by_meeting
 
@@ -543,7 +562,7 @@ def _build_snapshot_for_user(user, all_runners, race_date=None):
                 rid = next((r.id for r in matched if r.horse_name == runner['name']), None)
                 runner['match_reason'] = ' & '.join(dict.fromkeys(runner_reasons[rid]['reasons'])) if rid is not None else ''
 
-    _attach_betfair_to_snapshot(result, race_date)
+    _attach_betfair_to_snapshot(result, race_date, price_map=price_map)
     return result
 
 
@@ -595,9 +614,9 @@ def send_morning_alerts(app):
             combined = _build_combined_for_user(user, all_runners)
             if not combined:
                 continue
-            _attach_betfair_prices(combined)
+            price_map = _attach_betfair_prices(combined)
             try:
-                snapshot = _build_snapshot_for_user(user, all_runners, race_date=date.today())
+                snapshot = _build_snapshot_for_user(user, all_runners, race_date=date.today(), price_map=price_map)
                 store_snapshot(user.id, today, snapshot)
             except Exception as e:
                 # The email itself is the primary deliverable - a snapshot
@@ -638,9 +657,9 @@ def send_morning_alerts_for_user(user_id, app):
                 'message': 'No runners matched your favourites or saved searches today'
             }
 
-        _attach_betfair_prices(combined)
+        price_map = _attach_betfair_prices(combined)
         try:
-            snapshot = _build_snapshot_for_user(user, all_runners, race_date=date.today())
+            snapshot = _build_snapshot_for_user(user, all_runners, race_date=date.today(), price_map=price_map)
             store_snapshot(user.id, today, snapshot)
         except Exception as e:
             print(f'[Alerts] Snapshot build failed for user {user.id}: {e}')
