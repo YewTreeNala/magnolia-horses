@@ -1431,7 +1431,16 @@ var _cameFromEmailLink  = false;  // set in startup() below when ?saved= is pres
 
 function categoryKeyFromReasonToken(token) {
   token = token.trim();
-  return token === 'Favourite' ? 'favourites' : token;
+  if (token === 'Favourite') return 'favourites';
+  // ToF (and similarly-built) searches get a per-horse tip-month suffix
+  // appended to the label (e.g. "Search: ToF \u00b7 Nov-26" - see
+  // _tof_tip_date_suffix in email_service.py), so collapse that back to
+  // the bare search name here too, mirroring _canonical_category() in
+  // email_service.py - otherwise this pill bar (and the ?saved= link
+  // from the email, which uses the un-suffixed name) splits one saved
+  // search into a separate category per month instead of grouping them.
+  if (token.indexOf('Search: ') === 0) return token.split(' \u00b7 ')[0];
+  return token;
 }
 
 function categoryLabel(key) {
