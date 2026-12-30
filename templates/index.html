@@ -136,6 +136,24 @@
     .tag-notes-dot { font-size: 7px; color: var(--brand); vertical-align: super; margin-left: 1px; }
     .search-match-badge { font-size: 10px; padding: 1px 6px; border-radius: 20px; background: var(--blue-bg); color: var(--blue); border: 0.5px solid rgba(24,95,165,0.25); white-space: nowrap; font-weight: 500; }
     .tof-badge { font-size: 10px; padding: 2px 8px; border-radius: 20px; background: linear-gradient(135deg, #b8860b, #d4a017); color: #fff; border: 0.5px solid #a07800; white-space: nowrap; font-weight: 700; letter-spacing: 0.02em; box-shadow: 0 1px 4px rgba(180,130,0,0.35); }
+    .tof-reason-badge { cursor: pointer; }
+    .tof-reason-badge:hover { background: var(--blue); color: #fff; }
+
+    /* Popover showing ToF's own reasoning text behind a tof-reason-badge
+       click - see showTofReasoningPopover() below. Fixed-position, closed
+       on outside click/Escape or its own close button. */
+    #tof-reason-popover {
+      position: fixed; z-index: 900; max-width: 340px; background: #fff;
+      border: 0.5px solid var(--border); border-radius: 10px;
+      box-shadow: 0 8px 28px rgba(0,0,0,0.18); padding: 12px 14px;
+      font-size: 12.5px; line-height: 1.5; color: var(--text2); display: none;
+    }
+    #tof-reason-popover.open { display: block; }
+    #tof-reason-popover .tr-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+    #tof-reason-popover .tr-title { font-weight: 700; color: var(--brand); font-size: 12px; }
+    #tof-reason-popover .tr-close { background: none; border: none; cursor: pointer; font-size: 16px; color: var(--text3); line-height: 1; padding: 0 2px; }
+    #tof-reason-popover .tr-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--text3); margin-bottom: 8px; }
+    #tof-reason-popover .tr-result { margin-top: 8px; padding-top: 8px; border-top: 0.5px solid var(--border); font-size: 11.5px; }
 
     /* Category filter bar - lets a user viewing their saved-search matches
        (either from the "Run all saved searches" button, or landing from a
@@ -1198,11 +1216,17 @@ function buildRaceBlock(race, meetingLabel, meetingNameOverride) {
           // If gold badge already shown for today's tip, skip duplicating a TOF-named saved search badge
           if (_isTippedToday && (_reasons[m].toLowerCase().indexOf('tof') !== -1 || _reasons[m].toLowerCase().indexOf('tipster') !== -1)) continue;
           var _rLabel = _reasons[m];
+          var _isTofBadge = _rLabel.toLowerCase().indexOf('tof') !== -1 || _rLabel.toLowerCase().indexOf('tipster') !== -1;
           // Append tip date for ToF/tipster search matches
-          if (_rLabel.toLowerCase().indexOf('tof') !== -1 || _rLabel.toLowerCase().indexOf('tipster') !== -1) {
+          if (_isTofBadge) {
             _rLabel += _tofDateSuffix(rName);
           }
-          matchBadges += '<span class="search-match-badge">&#128269; ' + escHtml(_rLabel) + '</span>';
+          // Only ToF/tipster badges have a tip behind them to show - a plain
+          // saved-search match (e.g. "Search: Draw bias") is just a filter
+          // the user set, there's no commentary to click through to.
+          matchBadges += _isTofBadge
+            ? '<span class="search-match-badge tof-reason-badge" data-horse="' + escHtml(rName) + '" title="Click to see ToF\u2019s reasoning">&#128269; ' + escHtml(_rLabel) + '</span>'
+            : '<span class="search-match-badge">&#128269; ' + escHtml(_rLabel) + '</span>';
         }
       } else if (savedSearches.length) {
         // fall back to client-side matching for regular searches
@@ -1670,6 +1694,8 @@ document.getElementById('save-search-close').addEventListener('click', function(
 document.getElementById('save-search-name').addEventListener('keydown', function(e) { if (e.key === 'Enter') confirmSaveSearch(); });
 
 document.getElementById('results-area').addEventListener('click', function(e) {
+  var tofBadge = e.target.closest('.tof-reason-badge');
+  if (tofBadge) { showTofReasoningPopover(tofBadge.dataset.horse, tofBadge); return; }
   var tagBtn = e.target.closest('.tag-btn'); if (tagBtn) { openTagModal(tagBtn.dataset.horse); return; }
   // Row click - open history popup (ignore clicks on actions-cell, pos-cell, links)
   if(!e.target.closest('.tag-btn,.actions-cell,.pos-cell,a,.bf-odds')) {
@@ -2903,6 +2929,106 @@ function decToFrac(dec) {
 }
 
 function gcdCalc(a, b) { return b === 0 ? a : gcdCalc(b, a % b); }
+
+// ---- ToF reasoning popover -------------------------------------------
+// Click-through on a "Search: ToF" badge (see buildRaceBlock above) shows
+// the tipster's own commentary for that horse - the reasoning text behind
+// the match, not just the fact that it matched. Cached per horse name for
+// the lifetime of the page so re-clicking the same badge is instant.
+var _tofReasonCache = {};
+
+function _tofPopoverEl() {
+  var el = document.getElementById('tof-reason-popover');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'tof-reason-popover';
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+function closeTofReasoningPopover() {
+  var el = document.getElementById('tof-reason-popover');
+  if (el) el.classList.remove('open');
+}
+
+function _positionTofPopover(el, anchorEl) {
+  var r = anchorEl.getBoundingClientRect();
+  var top = r.bottom + 6, left = r.left;
+  // Keep it on-screen: flip above the badge / pull left if it'd overflow.
+  var maxLeft = window.innerWidth - 340 - 12;
+  if (left > maxLeft) left = Math.max(12, maxLeft);
+  el.style.top = top + 'px';
+  el.style.left = left + 'px';
+  // After layout, if it runs off the bottom, show it above the badge instead.
+  requestAnimationFrame(function() {
+    var h = el.getBoundingClientRect().height;
+    if (top + h > window.innerHeight - 10) {
+      el.style.top = Math.max(10, r.top - h - 6) + 'px';
+    }
+  });
+}
+
+function _renderTofPopoverContent(horseName, detail) {
+  var html = '<div class="tr-head"><span class="tr-title">&#11088; ToF &middot; ' + escHtml(horseName) + '</span>'
+    + '<button type="button" class="tr-close" aria-label="Close">&#215;</button></div>';
+
+  if (!detail || !detail.found) {
+    html += '<div style="color:var(--text3)">No ToF tip found for this horse.</div>';
+    return html;
+  }
+
+  var metaParts = [];
+  if (detail.tip_date) metaParts.push(escHtml(detail.tip_date));
+  if (detail.bet_type) metaParts.push(escHtml((detail.bet_type || '').toUpperCase()));
+  if (detail.odds) metaParts.push('@ ' + escHtml(detail.odds));
+  if (detail.course || detail.race_time) metaParts.push(escHtml([detail.course, detail.race_time].filter(Boolean).join(' ')));
+  if (metaParts.length) html += '<div class="tr-meta">' + metaParts.map(function(p){return '<span>'+p+'</span>';}).join('') + '</div>';
+
+  html += '<div>' + (detail.reasoning ? escHtml(detail.reasoning).replace(/\n/g,'<br>') : '<span style="color:var(--text3)">No reasoning text recorded for this tip.</span>') + '</div>';
+
+  if (detail.result) {
+    var res = detail.result;
+    var resLabel = res.position ? ordinal(res.position) : (res.result_type || '');
+    html += '<div class="tr-result"><strong>Result:</strong> ' + escHtml(resLabel)
+      + (res.sp ? ' @ ' + escHtml(res.sp) : '')
+      + (res.total_pts ? ' &middot; ' + (res.total_pts > 0 ? '+' : '') + res.total_pts + ' pts' : '')
+      + '</div>';
+  }
+  return html;
+}
+
+function showTofReasoningPopover(horseName, anchorEl) {
+  var el = _tofPopoverEl();
+  el.innerHTML = '<div class="tr-head"><span class="tr-title">&#11088; ToF &middot; ' + escHtml(horseName) + '</span>'
+    + '<button type="button" class="tr-close" aria-label="Close">&#215;</button></div><div style="color:var(--text3)">Loading&hellip;</div>';
+  el.classList.add('open');
+  _positionTofPopover(el, anchorEl);
+
+  var cached = _tofReasonCache[horseName.toLowerCase()];
+  var p = cached ? Promise.resolve(cached) : fetch('/api/tip-detail?horse=' + encodeURIComponent(horseName)).then(function(r){ return r.json(); });
+
+  p.then(function(detail) {
+    _tofReasonCache[horseName.toLowerCase()] = detail;
+    // The user may have closed it (or clicked another badge) while this
+    // was in flight - only paint if it's still the open popover.
+    if (!el.classList.contains('open')) return;
+    el.innerHTML = _renderTofPopoverContent(horseName, detail);
+    _positionTofPopover(el, anchorEl);
+  }).catch(function() {
+    if (!el.classList.contains('open')) return;
+    el.innerHTML = '<div class="tr-head"><span class="tr-title">&#11088; ToF &middot; ' + escHtml(horseName) + '</span>'
+      + '<button type="button" class="tr-close" aria-label="Close">&#215;</button></div><div style="color:var(--text3)">Couldn\u2019t load this tip right now.</div>';
+  });
+}
+
+document.addEventListener('click', function(e) {
+  var popover = document.getElementById('tof-reason-popover');
+  if (!popover || !popover.classList.contains('open')) return;
+  if (e.target.closest('.tr-close')) { closeTofReasoningPopover(); return; }
+  if (!e.target.closest('#tof-reason-popover') && !e.target.closest('.tof-reason-badge')) closeTofReasoningPopover();
+});
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape') closeTofReasoningPopover(); });
 
 </script>
 </body>

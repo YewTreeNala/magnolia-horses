@@ -1383,6 +1383,55 @@ def email_snapshot():
     return jsonify(payload)
 
 
+@app.route('/api/tip-detail')
+@login_required
+def tip_detail():
+    """
+    The ToF commentary behind a 'Search: ToF' match badge, for the
+    click-to-expand popover on the results page. Same per-horse lookup
+    as _tof_tip_date_suffix() in email_service.py (most recent tip for
+    that horse name, case-insensitive) so the date shown on the badge
+    and the tip returned here always agree.
+    """
+    horse_name = (request.args.get('horse') or '').strip()
+    if not horse_name:
+        return jsonify({'found': False})
+
+    tip = (Tip.query
+           .filter(Tip.horse_name.ilike(horse_name))
+           .order_by(Tip.tip_date.desc())
+           .first())
+    if not tip:
+        return jsonify({'found': False})
+
+    result = None
+    if tip.result:
+        r = tip.result
+        result = {
+            'position':    r.position,
+            'sp':          r.sp,
+            'result_type': r.result_type,
+            'total_pts':   r.total_pts,
+        }
+
+    return jsonify({
+        'found':           True,
+        'horse_name':      tip.horse_name,
+        # reasoning is the parsed-out commentary; raw_message is the
+        # original Telegram text, kept as a fallback for older tips
+        # where reasoning wasn't separately extracted.
+        'reasoning':       tip.reasoning or tip.raw_message or '',
+        'bet_type':        tip.bet_type,
+        'odds':            tip.odds,
+        'each_way_places': tip.each_way_places,
+        'stake_pts':       tip.stake_pts,
+        'tip_date':        tip.tip_date,
+        'course':          tip.course,
+        'race_time':       tip.race_time,
+        'result':          result,
+    })
+
+
 @app.route('/api/sync', methods=['POST'])
 @login_required
 def manual_sync():
